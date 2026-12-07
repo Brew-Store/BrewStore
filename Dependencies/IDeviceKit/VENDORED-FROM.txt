@@ -1,0 +1,24 @@
+IDeviceKit, vendored for PeakBrowser v1.0.1 (2026-12-05)
+==========================================================
+
+Source: Feather's IDeviceKitten SwiftPM package
+(github.com/khcrysalis/Feather, IDeviceKitten/ — GPL-3.0),
+whose IDevice binary target is jkcoxson/idevice v0.1.68:
+  https://github.com/jkcoxson/idevice/releases/download/v0.1.68/idevice-xcframework-v0.1.68.zip
+  checksum c9eccdd1942de756d746a2569d93302774ab0eff1cff314ec8118f768b3d8dc7
+
+Why vendored locally instead of the remote URL: the 213 MB zip
+downloads fine, but SwiftPM's extractor on this Linux VM rejects it
+("End-of-central-directory signature not found") even though the zip
+is valid (Python's zipfile reads all 22 entries). The remote binary
+target could therefore never resolve under ipeddle.
+
+What is vendored here:
+- Package.swift + Sources/ — verbatim from Feather's IDeviceKitten
+  (only the binaryTarget declaration changed: url+checksum -> local path).
+- IDevice.xcframework/ — ONLY the ios-arm64 slice
+  (libidevice_ffi.a + Headers), extracted from the upstream zip;
+  Info.plist rewritten to list just that slice. PeakBrowser is an
+  iOS-device app; the macOS / simulator / Catalyst slices were not
+  vendored. If a simulator build is ever needed, re-extract those
+  slices from the upstream zip and restore the full Info.plist.

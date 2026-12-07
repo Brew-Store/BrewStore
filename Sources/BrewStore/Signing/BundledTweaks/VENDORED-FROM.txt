@@ -1,0 +1,72 @@
+# BundledTweaks — helper files the signing pipeline injects into OTHER apps
+#
+# Shipped as a bundle resource (Package.swift: resources [.copy("Signing/BundledTweaks")])
+# so BruTweakHandler finds them via BruBundledTweaks.bundledURL (file-path
+# lookup — SwiftPM puts executable-target resources in a
+# BrewStore_BrewStore.bundle sub-bundle, which Bundle.main.url(forResource:)
+# does NOT search; see BrewBundledTweaks.swift).
+# Rebuild the dylibs with ./scripts/build-bundled-dylibs.sh and update the
+# sha256 checksums below + in BUILD-NOTES.md (v1.0.8) whenever they change.
+#
+# FilePickerFix.dylib — sha256 0fe5bde3fd17045086858e2ab024ac27bd34ff74c9a55646b17f685516a90e5a
+#   Built 2026-12-06 with scripts/build-bundled-dylibs.sh:
+#     clang -c -fobjc-arc -Os -target arm64-apple-ios14.0
+#       -isysroot <ipedle SDK iPhoneOS18.6.sdk> -Wno-deprecated-declarations
+#       Sources/BrewStore/FilePickerFix/FilePickerFix.m
+#       Sources/BrewStore/FilePickerFix/HostIdentityFix.m
+#       scripts/BundledDylibEntry.m
+#     darwin-tools ld64.lld -dylib -arch arm64 -platform_version ios 14.0 18.6
+#       -dylib_install_name @executable_path/Frameworks/FilePickerFix.dylib
+#       -framework Foundation -framework UIKit -framework Security -lSystem
+#   FilePickerFix.m: Feather/RyukSign's picker fix, vendored verbatim (GPL-3.0,
+#   "Created by Ryuk"; upstream https://github.com/khcrysalis/Feather, now
+#   cloration/Feather) except the v1.0.7 constructor change (see
+#   FilePickerFix/VENDORED-FROM.txt). HostIdentityFix.m: BrewStore's OWN code
+#   (GPL-3.0). BundledDylibEntry.m: BrewStore's own constructor, which calls
+#   BRWInstallFilePickerFix() + BRWInstallHostIdentityFix() when the dylib
+#   loads (a dylib has no caller to invoke the install, unlike the
+#   statically-linked app build). Verified: MH_MAGIC_64 arm64 MH_DYLIB,
+#   __init_offsets constructor present, _BRWInstallFilePickerFix /
+#   _BRWInstallHostIdentityFix exported, links Foundation/UIKit/Security.
+#   Ships UNSIGNED (no codesign/ldid on this Linux host); the signer
+#   re-signs it with the target app at sign time.
+#
+# SandboxEscapeBlock.dylib — sha256 ae379c507b0796a827b2b58156c9a8becca207673838ddb38e735e23cd0b5b4f
+#   Built 2026-12-06 with scripts/build-bundled-dylibs.sh (Feather's exact
+#   build command from RyukSign.xcodeproj "Build SandboxEscapeBlock", except
+#   clang -c + darwin-tools ld64.lld instead of xcrun, and -undefined
+#   dynamic_lookup — see below):
+#     clang -c -Os -target arm64-apple-ios14.0 -isysroot <ipedle SDK>
+#       <feather-clone>/Tweaks/SandboxEscapeBlock/SandboxEscapeBlock.m
+#     darwin-tools ld64.lld -dylib -arch arm64 -platform_version ios 14.0 18.6
+#       -undefined dynamic_lookup
+#       -dylib_install_name @executable_path/Frameworks/SandboxEscapeBlock.dylib
+#       -lSystem
+#   Source: Feather/RyukSign, vendored build (GPL-3.0, "Created by Ryuk",
+#   same upstream as above). NOT copied into this repo: the build script
+#   reads it from the Feather clone (FEATHER_UPSTREAM, default
+#   ~/workspace/feather-plus/ryuksign-upstream). The file interposes
+#   symlink/rename/clonefile + container_query_operation_set_part_domain
+#   to refuse App Group symlinks and container-query domains that lead
+#   out of the container.
+#   -undefined dynamic_lookup is needed because that last symbol is a
+#   private libsystem symbol with no .tbd in the trimmed ipeddle SDK, so
+#   a strict link fails ("undefined symbol"). On a real Mac with the full
+#   Xcode SDK it links normally. At runtime on device the symbol resolves
+#   from libsystem_containermanager (loaded by any process using container
+#   queries); the other interposes are plain libSystem. Verified:
+#   MH_MAGIC_64 arm64 MH_DYLIB, __DATA,__interpose section present.
+#
+# ellekit.deb — sha256 588ad56c5de5585ca2d66e385cc8f25b4c1d77d5e8fc52baec6d69cb3fa3343d
+#   Copied verbatim 2026-12-06 from the Feather clone:
+#     ~/workspace/feather-plus/ryuksign-upstream/RyukSign/Resources/ellekit.deb
+#   (114,288 bytes; control: Package ell.kit, Name meow, Version 1.0).
+#   Contents: a single CydiaSubstrate.framework (ElleKit 0.9, bundle id
+#   com.saurik.CydiaSubstate — the typo is upstream's) that tweaks link
+#   against instead of CydiaSubstrate. Licence: BSD-3-Clause, copyright
+#   (c) 2022 Évelyne Bélanger — see LICENSE-ELLEKIT in this directory
+#   (copied from ~/workspace/feather-plus/ryuksign-upstream/licenses/
+#   LICENSE_ELLEKIT). Redistribution in binary form is permitted provided
+#   the copyright notice + conditions + disclaimer are reproduced, which
+#   this file + AboutView's credit do. No ElleKit SOURCE is vendored or
+#   modified; the .deb is redistributed as-is.

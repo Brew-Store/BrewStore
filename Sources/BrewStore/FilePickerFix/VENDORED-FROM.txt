@@ -1,0 +1,54 @@
+# FilePickerFix — vendored source + BrewStore's own companion
+#
+# FilePickerFix.m
+#   Feather / RyukSign's file-picker fix, vendored verbatim from the
+#   local Feather clone:
+#     ~/workspace/feather-plus/ryuksign-upstream/Tweaks/FilePickerFix/FilePickerFix.m
+#   Upstream repo: Feather (GPL-3.0), https://github.com/khcrysalis/Feather
+#   (now cloration/Feather). Original header preserved in the file
+#   ("Created by Ryuk"). Licence: GPL-3.0 — same as BrewStore; see
+#   BrewStore's LICENSE file.
+#
+#   BrewStore's changes vs upstream (deliberate, minimal):
+#   - The `__attribute__((constructor))` entry point is replaced by
+#     the plain exported function BRWInstallFilePickerFix() (declared
+#     in include/FilePickerFix.h), called from Swift at launch
+#     (BrewStoreApp.init). A constructor in a statically-linked
+#     SwiftPM archive would not reliably run (the linker only pulls
+#     archive members that resolve a referenced symbol); an explicit
+#     call is deterministic.
+#   - The picker initialiser replacements also call
+#     BRWInstallHostIdentityFix() (HostIdentityFix.m) so the
+#     host-identity half installs once the DocumentManager classes
+#     are loaded (they may not be at launch).
+#   Nothing else in the file is changed.
+#
+# HostIdentityFix.m
+#   BrewStore's OWN code (GPL-3.0), written for v1.0.7 from the
+#   published mechanism description (FilePickerFixer README /
+#   LiveContainer TweakLoader/DocumentPicker.m — NOT copied from
+#   either; both are AGPL-3.0 and were used as research only):
+#   when the signed application-identifier differs from the bundle
+#   ID, rewrite DOCConfiguration's host identifier to the signed app
+#   ID. The decision rule is specified + host-tested in Swift as
+#   BrewPickerIdentity.correctedHostIdentifier (Sources/BrewStore/
+#   Shared/BrewPickerIdentity.swift); the ObjC implements the same
+#   rule.
+#
+# Why both halves exist (BUILD-NOTES.md v1.0.7 has the full research):
+#   - The picker fix (copy mode + relocate) fixes picked files the app
+#     cannot read after picking.
+#   - The host-identity fix fixes the picker opening empty / returning
+#     nothing when the app was re-signed with an explicit profile.
+#   Either symptom alone reads as "the file picker doesn't work".
+#
+# Per-app signing option (v1.0.8's job, NOT this release):
+#   BrewStore's fixFilePicker signing option for OTHER apps still needs
+#   a compiled FilePickerFix.dylib shipped as a bundle resource (the
+#   signing pipeline already looks it up: TweakHandler looks for
+#   Bundle.main.url(forResource: "FilePickerFix", withExtension:
+#   "dylib")). To build it: clang -target arm64-apple-ios -dynamiclib
+#   FilePickerFix.m (ARC on, -framework Foundation -framework UIKit),
+#   ad-hoc sign; the signer re-signs it with the app. Do NOT reuse
+#   FilePickerFixer/LiveContainer code for that dylib without a licence
+#   check — both are AGPL-3.0.

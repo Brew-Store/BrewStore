@@ -1,0 +1,62 @@
+// BrewStoreApp.swift
+//
+// BrewStore — app entry point. v1.0.0.
+//
+// Owns the shared BrewStoreState and the SigningCoordinator that drives
+// the signing sheet. Certificate-only signing. No account sign-in.
+
+import SwiftUI
+import FilePickerFix
+
+@main
+struct BrewStoreApp: App {
+    init() {
+        // v1.0.7: install BrewStore's own file-picker fix before any
+        // picker can appear — copy-mode forcing + relocate (Feather's
+        // fix) and the host-identity rewrite for re-signed installs.
+        // Self-gating: on a correctly-signed install (signed app ID
+        // == bundle ID) the host-identity half does nothing.
+        BrewFilePickerFixInstall()
+    }
+
+    @StateObject private var state = BrewStoreState()
+    @StateObject private var signingCoordinator = SigningCoordinator()
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+                .environmentObject(state)
+                .environmentObject(signingCoordinator)
+                .preferredColorScheme(state.settings.appearance.colorScheme)
+                .onAppear {
+                    BruPaths.ensureDirectories()
+                }
+                .task {
+                    if state.settings.autoRefreshSourcesOnLaunch {
+                        await state.sources.refreshAll()
+                    }
+                    // v1.3.0: check the GitHub latest release once
+                    // per launch. Silent when there is no update /
+                    // no network / no release yet — the "Update
+                    // Found" popup only appears for a real newer
+                    // version.
+                    await state.checkSelfUpdateOnLaunch()
+                }
+                // v1.0.3: a failed launch fetch used to stay failed
+                // until relaunch — refresh stale/failed sources
+                // when the app becomes active again. refreshStale
+                // only touches sources with an error, never
+                // refreshed, or older than 15 min, and throttles
+                // attempts to one per 60 s.
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active {
+                        Task { await state.sources.refreshStale() }
+                    }
+                }
+                .onOpenURL { url in
+                    _ = state.handleOpenURL(url)
+                }
+        }
+    }
+}

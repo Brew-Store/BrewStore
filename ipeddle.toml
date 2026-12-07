@@ -1,0 +1,8 @@
+[app]
+product = "BrewStore"
+bundle-id = "com.speakthepeak.brewstore"
+display-name = "BrewStore"
+version = "1.3.0"
+build = "25"
+icon = "Icon.png"
+info-plist = "Info.plist"

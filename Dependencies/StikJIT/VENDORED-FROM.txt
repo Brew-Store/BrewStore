@@ -1,0 +1,48 @@
+StikJIT, vendored for BruStore v1.0.4 (2026-12-06)
+=====================================================
+
+Source: StikDebug/StikJIT on GitHub (MPL-2.0 — see LICENSE in this
+folder). The library enables JIT for another process over the
+device's RSD tunnel, bundling the idevice FFI and its JIT scripts.
+BruStore uses it as a library only — NO StikDebug source code was
+copied (StikDebug itself is AGPL-3.0; copying it would force
+BruStore to AGPL-3.0). Linking StikJIT does not relicense BruStore,
+which stays GPL-3.0 via Feather.
+
+Release vendored: 2.0.1 (2026-11-01)
+  https://github.com/StikDebug/StikJIT/releases/download/2.0.1/StikJIT.xcframework.zip
+  zip size 3,027,390 bytes
+  sha256 c376687326a785f5ed1da8caca08adc709b56919019dd751bca059b92b175d95
+
+Why vendored locally instead of the remote URL: the zip downloads
+fine, but SwiftPM's extractor on this Linux VM rejects remote binary
+zips (same failure as IDeviceKit's zip in PeakBrowser v1.0.1) — the
+remote binary target could therefore never resolve under ipeddle.
+
+What is vendored here:
+- Package.swift (this package) + LICENSE (MPL-2.0, verbatim).
+- StikJIT.xcframework/ — ONLY the ios-arm64 slice
+  (StikJIT.framework + universal.js + legacy.js); Info.plist
+  rewritten to list just that slice. The tvos-arm64 slice was not
+  vendored. If a tvOS build is ever needed, re-extract it from the
+  upstream zip and restore the full Info.plist.
+
+API used by BruStore (see INTEGRATION.md in the upstream repo):
+  StikJIT.prepareDevice(pairingFile:paths:progress:)
+  StikJIT.enableJIT(targetPID:pairingFile:ddiPaths:script:...)
+  StikJIT.isTXMPresent, StikJIT.resetCachedDDI(at:),
+  StikJIT.isDDIMounted, DDIPaths.default(in:)
+The framework is a DYNAMIC framework; its idevice FFI is statically
+embedded and stripped inside it, so it does not clash with BruStore's
+own IDeviceKit libidevice_ffi.a at link time (verified at build:
+no duplicate-symbol errors, and `strings` on the built app shows
+both the StikJIT module and the IDeviceKit FFI present).
+
+IMPORTANT — helper-extension note (INTEGRATION.md's Built-in StikJIT
+section assumes the target IS the host app, which needs a helper app
+extension because a process attaching a debugger to itself
+deadlocks). BruStore's target is a DIFFERENT app (an emulator
+installed by BruStore), like StikDebug itself — so BruStore calls
+StikJIT directly from its own process on a dedicated serial
+background queue. ipeddle cannot build app extensions, and none is
+needed for this use.

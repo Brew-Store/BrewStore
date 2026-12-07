@@ -1,0 +1,1 @@
+/home/hatch/workspace/peak-browser/Dependencies/OpenSSL/Frameworks/OpenSSL.xcframework/ios-arm64/OpenSSL.framework/Headers/params.h
