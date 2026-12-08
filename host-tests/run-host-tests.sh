@@ -179,6 +179,14 @@ if [ "$FAIL" -eq 0 ]; then
     run_main_test BruURLCodeHostTest.swift \
         "$ROOT/Sources/BrewURLCodes.swift"
 fi
+# Source backup test (v1.3.1 build 30): the pure
+# BruSourceBackup logic (render / parse / summary / decode) +
+# source proof the Add Source sheet wires Export / Import.
+# Foundation only, like the URL-code test.
+if [ "$FAIL" -eq 0 ]; then
+    run_main_test BruSourceBackupHostTest.swift \
+        "$ROOT/Sources/BruSourceBackup.swift"
+fi
 
 run_test BruSigningPureHostTest.swift \
     "$COMMON_SOURCES \

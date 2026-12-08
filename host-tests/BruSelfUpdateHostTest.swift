@@ -589,26 +589,26 @@ if let sourcesDir, let repoRoot {
         check("Settings/SettingsView.swift readable", false)
     }
 
-    // §7f. Version bump in all three places (1.3.1 build 29).
+    // §7f. Version bump in all three places (1.3.1 build 30).
     if let toml = readRoot("ipeddle.toml") {
         check("§7f: ipeddle.toml version 1.3.1", toml.contains("version = \"1.3.1\""))
-        check("§7f: ipeddle.toml build 35", toml.contains("build = \"29\""))
+        check("§7f: ipeddle.toml build 30", toml.contains("build = \"30\""))
     } else {
         check("ipeddle.toml readable", false)
     }
     if let plist = readRoot("Info.plist") {
         check("§7f: Info.plist CFBundleShortVersionString 1.3.1",
               plist.contains("<string>1.3.1</string>"))
-        check("§7f: Info.plist CFBundleVersion 29",
-              plist.contains("<string>29</string>"))
+        check("§7f: Info.plist CFBundleVersion 30",
+              plist.contains("<string>30</string>"))
     } else {
         check("Info.plist readable", false)
     }
     if let models = read("BrewModels.swift") {
         check("§7f: BrewModels version 1.3.1",
               models.contains("static let version = \"1.3.1\""))
-        check("§7f: BrewModels build 29",
-              models.contains("static let build = \"29\""))
+        check("§7f: BrewModels build 30",
+              models.contains("static let build = \"30\""))
     } else {
         check("BrewModels.swift readable", false)
     }

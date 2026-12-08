@@ -1,5 +1,63 @@
 # BruStore v1.0.2 — build notes (coordinator, 2026-12-05/06)
 
+## v1.3.1 build 30 — source backup export / import (2026-12-08)
+
+- Version 1.3.1 build 30 in all three places (`ipedle.toml` —
+  double d —, `Info.plist`, `BrewModels.swift`). The v1.1.4 toolbar
+  test, the self-update test §7f and the orientation test all
+  hard-pin the build number — updated 29 -> 30 in all three.
+- **What it does.** The Add Source sheet has a new Backup section
+  with Export Sources… and Import Sources… — no new tab, no other
+  entry point.
+  - Export writes every source URL in the list (all of them, not
+    only enabled ones, in list order, one URL per line) to
+    `BrewStore-sources-backup.txt` and offers it through a
+    ShareLink, so it can be saved to Files. Only http(s) URLs are
+    written: a local file:// source (an imported repo JSON) has no
+    URL another device could re-add, so it is skipped, as is any
+    source with an empty or unparseable URL — and the sheet says
+    plainly how many URLs it wrote ("Exported N source URLs").
+  - Import opens a .txt file picker (`.plainText`), reads the
+    file top to bottom, and adds each URL one by one through the
+    normal store flow (`BruSourceStore.addSources` — the same
+    validation/fetch the Add Source menu uses). Blank lines are
+    skipped; a URL already in the list is skipped as a duplicate
+    (including a repeat inside the same file); an invalid line is
+    counted, not fatal. Import only adds — it never wipes or
+    replaces the existing list. When it finishes, an "Import
+    finished" alert says plainly what happened, e.g. "Added 3
+    sources. Skipped 2 duplicates. 1 line was not a valid source
+    URL." HTTP sources import without the sheet's HTTP warning
+    gate (the backup is the user's own file); each HTTP source
+    still shows its "HTTP — not encrypted" label in the list.
+- **Logic.** Pure `BruSourceBackup` (`Sources/BruSourceBackup.swift`,
+  Foundation only): `render(urlStrings:)` -> (text, written),
+  `parse(text:existingURLs:)` -> ordered `toAdd` + duplicate /
+  invalid counts (handles CRLF and a leading UTF-8 BOM),
+  `decode(_:)` (UTF-8, UTF-16 fallback), `summary(added:
+  duplicates: invalid:)` (plain language). The view calls parse,
+  then `addSources(urlStrings: parsed.toAdd)`, then reports the
+  summary — the picker/share UI is source proof + logic tests.
+- **Host tests.** New `BruSourceBackupHostTest` (39 checks):
+  render order + skipping, parse blanks / duplicates / invalid /
+  CRLF + BOM, summary strings, render -> parse round-trip
+  (including re-importing the same file being all duplicates),
+  UTF-8 / UTF-16 decode, and source proof that the sheet wires
+  Export / Import, passes ALL sources to render, offers the file
+  through a ShareLink, imports through the normal add flow, and
+  never removes or wipes anything in the import path.
+
+### Honest gaps (v1.3.1 build 30 — host-proven only, NOT verified on a real iPhone)
+
+- The picker and share-sheet UI are source proof + logic tests
+  (SwiftUI does not compile on the Linux host). On-device steps:
+  (1) add 2–3 sources, export, save the .txt to Files, check it
+  holds one URL per line in list order; (2) delete a source,
+  import the backup, check it comes back and the alert reports
+  "Added 1 source."; (3) import the same file again — nothing
+  added, duplicates reported; (4) import a file with a blank line,
+  a bad line, and a good URL — good one added, bad one counted.
+
 ## v1.3.1 build 29 — Patreon login + countdown fix (reconstructed source, 2026-12-08)
 
 - Version 1.3.1 build 29 in all three places (`ipedle.toml` —

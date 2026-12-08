@@ -94,8 +94,8 @@ if let repoRoot {
         version = plist["CFBundleShortVersionString"] as? String ?? ""
         sourceBuild = plist["CFBundleVersion"] as? String ?? ""
         check("source Info.plist: version is 1.3.1", version == "1.3.1")
-        check("source Info.plist: build is 29",
-              sourceBuild == "29")
+        check("source Info.plist: build is 30",
+              sourceBuild == "30")
     } else {
         check("source Info.plist parses", false)
     }

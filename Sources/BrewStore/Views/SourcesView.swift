@@ -14,6 +14,13 @@ struct SourcesView: View {
     @State private var addError: String?
     @State private var isAdding = false
     @State private var showingJSONImporter = false
+    /// v1.3.1 build 30: source backup export / import. The export
+    /// writes BrewStore-sources-backup.txt and the ShareLink below
+    /// offers it; the import reads a backup .txt back, one URL at
+    /// a time, and reports the outcome in importResult.
+    @State private var exportURL: URL?
+    @State private var showingBackupImporter = false
+    @State private var importResult: String?
     /// v1.0.5: result of the last batch add, shown in the sheet
     /// ("Added 2 sources" / "Could not add: …"). The sheet stays
     /// open until the add finishes — it is never dismissed mid-task.
@@ -131,6 +138,23 @@ struct SourcesView: View {
                 allowsMultipleSelection: false
             ) { result in
                 importJSON(result)
+            }
+            // v1.3.1 build 30: backup .txt import (one URL per
+            // line, added one by one through the normal add flow).
+            .fileImporter(
+                isPresented: $showingBackupImporter,
+                allowedContentTypes: [.plainText],
+                allowsMultipleSelection: false
+            ) { result in
+                importBackup(result)
+            }
+            .alert("Import finished", isPresented: Binding(
+                get: { importResult != nil },
+                set: { if !$0 { importResult = nil } }
+            )) {
+                Button("OK", role: .cancel) { importResult = nil }
+            } message: {
+                Text(importResult ?? "")
             }
             .alert("Could not add source", isPresented: Binding(
                 get: { addError != nil },
@@ -434,6 +458,30 @@ struct SourcesView: View {
                 } footer: {
                     Text("Pick a repo .json file from Files. It is copied into BrewStore and added as a source.")
                 }
+                // v1.3.1 build 30: source list backup. Export writes
+                // every source URL to one .txt file (in list order,
+                // one per line) and the ShareLink below offers it so
+                // it can be saved to Files; Import reads a backup
+                // .txt back, one URL at a time, through the normal
+                // add flow — never wiping or replacing the list.
+                Section {
+                    Button("Export Sources…") {
+                        exportBackup()
+                    }
+                    if let url = exportURL {
+                        ShareLink(item: url) {
+                            Label("Share backup file", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                    Button("Import Sources…") {
+                        showingAdd = false
+                        showingBackupImporter = true
+                    }
+                } header: {
+                    Text("Backup")
+                } footer: {
+                    Text("Export saves all of your source URLs to one text file. Import reads a backup file top to bottom and adds each source one by one; sources already in your list are skipped.")
+                }
                 Section {
                     Text("BrewStore also opens repo links from other apps and web pages:")
                         .font(.subheadline)
@@ -460,12 +508,13 @@ struct SourcesView: View {
                         showingAdd = false
                         addResult = nil
                         addURLText = ""
+                        exportURL = nil
                     }
                 }
             }
             .onChange(of: showingAdd) { _, _ in
                 // Fresh result line every time the sheet opens.
-                if showingAdd { addResult = nil }
+                if showingAdd { addResult = nil; exportURL = nil }
             }
             .alert("Unencrypted source", isPresented: $showingHTTPWarning) {
                 Button("Proceed") {
@@ -562,6 +611,82 @@ struct SourcesView: View {
             } catch {
                 await MainActor.run { addError = error.localizedDescription }
             }
+        }
+    }
+
+    // MARK: - Source backup export / import (v1.3.1 build 30)
+
+    /// Write every source URL to one backup .txt file (in list
+    /// order, one per line — BruSourceBackup.render) and keep its
+    /// URL so the ShareLink in the sheet can offer it. Only
+    /// http(s) URLs are written; a local file:// source or an
+    /// empty URL has nothing another device could re-add, so it
+    /// is skipped and the count says how many were actually
+    /// written. Nothing is added, removed, or replaced here.
+    private func exportBackup() {
+        let rendered = BruSourceBackup.render(
+            urlStrings: state.sources.sources.map(\.urlString))
+        guard rendered.written > 0 else {
+            exportURL = nil
+            addResult = "Nothing to export — none of your sources has a usable URL."
+            return
+        }
+        let dest = FileManager.default.temporaryDirectory
+            .appendingPathComponent(BruSourceBackup.fileName)
+        do {
+            try? FileManager.default.removeItem(at: dest)
+            try rendered.text.write(to: dest, atomically: true, encoding: .utf8)
+            exportURL = dest
+            addResult = rendered.written == 1
+                ? "Exported 1 source URL — tap Share backup file below to save it."
+                : "Exported \(rendered.written) source URLs — tap Share backup file below to save it."
+        } catch {
+            exportURL = nil
+            addError = error.localizedDescription
+        }
+    }
+
+    /// Read a backup .txt file from Files and add its URLs one by
+    /// one, in file order, through the normal store flow
+    /// (BruSourceStore.addSources — the same validation/fetch the
+    /// Add Source menu uses). Blank lines are skipped, URLs
+    /// already in the list are skipped as duplicates, invalid
+    /// lines are counted, not fatal — and the existing list is
+    /// never wiped or replaced; import only adds. When it
+    /// finishes, the "Import finished" alert says plainly what
+    /// happened. HTTP sources are added without the sheet's
+    /// HTTP warning gate (the backup is the user's own file, and
+    /// each HTTP source still shows its "HTTP — not encrypted"
+    /// label in the list, as usual).
+    private func importBackup(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result, let url = urls.first else {
+            if case .failure(let error) = result { addError = error.localizedDescription }
+            return
+        }
+        // Same off-main pattern as importJSON: the read + parse run
+        // off-main; only the small parsed list is handed back.
+        // (The store is captured before detaching so the detached
+        // task never touches MainActor-isolated view state.)
+        let sources = state.sources
+        Task.detached {
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url),
+                  let text = BruSourceBackup.decode(data) else {
+                await MainActor.run { addError = "Could not read this file as text." }
+                return
+            }
+            let existing = await MainActor.run { Set(sources.sources.map(\.urlString)) }
+            let parsed = BruSourceBackup.parse(text: text, existingURLs: existing)
+            let added = await sources.addSources(urlStrings: parsed.toAdd)
+            // addSources can only fail a line parse could not —
+            // the URLs here were already validated — but count
+            // any such failure as invalid rather than dropping it.
+            let summary = BruSourceBackup.summary(
+                added: added.added,
+                duplicates: parsed.duplicates,
+                invalid: parsed.invalid + added.failed.count)
+            await MainActor.run { importResult = summary }
         }
     }
 }
