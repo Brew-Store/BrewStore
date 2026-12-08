@@ -344,10 +344,11 @@ if let sourcesDir {
         let clears = apps.components(separatedBy: "actionApp = nil").count - 1
         checkEqual("AppsView: exactly 5 actionApp = nil clears (setter, Install, Sign, Edit, Cancel)",
                    clears, 5)
-        // All six AppsView presentations converted.
+        // All eight AppsView presentations converted (v1.3.1
+        // build 31 adds the two Updates alerts, same pattern).
         let bindingCount = apps.components(separatedBy: "isPresented: Binding(").count - 1
-        checkEqual("AppsView: 6 real-Binding presentations (dialog + Delete + 2 JIT + import + install)",
-                   bindingCount, 6)
+        checkEqual("AppsView: 8 real-Binding presentations (dialog + Delete + 2 JIT + import + install + 2 updates)",
+                   bindingCount, 8)
     } else {
         check("AppsView.swift readable", false)
     }

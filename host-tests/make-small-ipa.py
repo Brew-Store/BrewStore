@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate ONE small .ipa fixture for BruStoresV109HostTest.swift.
 
-Usage: python3 make-small-ipa.py <output-path>
+Usage: python3 make-small-ipa.py <output-path> [version]
 
 Writes a minimal IPA: Payload/RaceApp.app/Info.plist
 (CFBundleDisplayName / CFBundleIdentifier /
@@ -9,6 +9,10 @@ CFBundleShortVersionString + CFBundleIconFiles ["AppIcon60x60"])
 plus AppIcon60x60@2x.png (a tiny valid PNG). Small enough that
 importIPA copies it in milliseconds — the v1.0.9 race test slows
 the reconcile scan down with many copies of it instead.
+
+The optional version (default "1.0") lets the v1.3.1 build 31
+updates test generate a second fixture of the SAME app at a
+newer version (com.test.raceapp 2.0) for the record-swap test.
 """
 import struct
 import sys
@@ -20,16 +24,18 @@ LE32 = lambda v: struct.pack("<I", v)
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 ICON = PNG_MAGIC + b"ICON-2X-" + b"A" * 100
 
+VERSION = sys.argv[2] if len(sys.argv) > 2 else "1.0"
+
 PLIST = ("""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleDisplayName</key><string>Race App</string>
 <key>CFBundleName</key><string>Race App</string>
 <key>CFBundleIdentifier</key><string>com.test.raceapp</string>
-<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleShortVersionString</key><string>%s</string>
 <key>CFBundleIconFiles</key><array><string>AppIcon60x60</string></array>
 </dict></plist>
-""").encode("utf-8")
+""" % VERSION).encode("utf-8")
 
 
 def deflate_raw(data):

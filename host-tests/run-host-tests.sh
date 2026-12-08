@@ -300,6 +300,7 @@ if [ "$FAIL" -eq 0 ]; then
             "$ROOT/Sources/BrewAPTParser.swift" \
             "$ROOT/Sources/BrewURLCodes.swift" \
             "$ROOT/Sources/BrewStores.swift" \
+            "$ROOT/Sources/BruAppUpdates.swift" \
             "$ROOT/Sources/BrewSelfUpdate.swift" \
             "$ROOT/Shared/BrewScopedFile.swift" \
             BruStoresStubs.swift LoopbackTestServer.swift \
@@ -361,6 +362,7 @@ if [ "$FAIL" -eq 0 ]; then
             "$ROOT/Sources/BrewAPTParser.swift" \
             "$ROOT/Sources/BrewURLCodes.swift" \
             "$ROOT/Sources/BrewStores.swift" \
+            "$ROOT/Sources/BruAppUpdates.swift" \
             "$ROOT/Sources/BrewSelfUpdate.swift" \
             "$ROOT/Shared/BrewScopedFile.swift" \
             BruStoresStubs.swift LoopbackTestServer.swift \
@@ -396,6 +398,7 @@ if [ "$FAIL" -eq 0 ]; then
             "$ROOT/Sources/BrewAPTParser.swift" \
             "$ROOT/Sources/BrewURLCodes.swift" \
             "$ROOT/Sources/BrewStores.swift" \
+            "$ROOT/Sources/BruAppUpdates.swift" \
             "$ROOT/Sources/BrewSelfUpdate.swift" \
             "$ROOT/Shared/BrewScopedFile.swift" \
             BruStoresStubs.swift LoopbackTestServer.swift \
@@ -431,6 +434,7 @@ if [ "$FAIL" -eq 0 ]; then
             "$ROOT/Sources/BrewAPTParser.swift" \
             "$ROOT/Sources/BrewURLCodes.swift" \
             "$ROOT/Sources/BrewStores.swift" \
+            "$ROOT/Sources/BruAppUpdates.swift" \
             "$ROOT/Sources/BrewSelfUpdate.swift" \
             "$ROOT/Shared/BrewScopedFile.swift" \
             BruStoresStubs.swift LoopbackTestServer.swift \
@@ -472,6 +476,7 @@ if [ "$FAIL" -eq 0 ]; then
             "$ROOT/Sources/BrewAPTParser.swift" \
             "$ROOT/Sources/BrewURLCodes.swift" \
             "$ROOT/Sources/BrewStores.swift" \
+            "$ROOT/Sources/BruAppUpdates.swift" \
             "$ROOT/Sources/BrewSelfUpdate.swift" \
             "$ROOT/Shared/BrewScopedFile.swift" \
             BruStoresStubs.swift LoopbackTestServer.swift \
@@ -511,6 +516,7 @@ if [ "$FAIL" -eq 0 ]; then
             "$ROOT/Sources/BrewAPTParser.swift" \
             "$ROOT/Sources/BrewURLCodes.swift" \
             "$ROOT/Sources/BrewStores.swift" \
+            "$ROOT/Sources/BruAppUpdates.swift" \
             "$ROOT/Sources/BrewSelfUpdate.swift" \
             "$ROOT/Shared/BrewScopedFile.swift" \
             BruStoresStubs.swift LoopbackTestServer.swift \
@@ -547,6 +553,7 @@ if [ "$FAIL" -eq 0 ]; then
             "$ROOT/Sources/BrewAPTParser.swift" \
             "$ROOT/Sources/BrewURLCodes.swift" \
             "$ROOT/Sources/BrewStores.swift" \
+            "$ROOT/Sources/BruAppUpdates.swift" \
             "$ROOT/Sources/BrewSelfUpdate.swift" \
             "$ROOT/Shared/BrewScopedFile.swift" \
             BruStoresStubs.swift LoopbackTestServer.swift \
@@ -594,6 +601,7 @@ if [ "$FAIL" -eq 0 ]; then
             "$ROOT/Sources/BrewAPTParser.swift" \
             "$ROOT/Sources/BrewURLCodes.swift" \
             "$ROOT/Sources/BrewStores.swift" \
+            "$ROOT/Sources/BruAppUpdates.swift" \
             "$ROOT/Sources/BrewSelfUpdate.swift" \
             "$ROOT/Shared/BrewScopedFile.swift" \
             BruStoresStubs.swift LoopbackTestServer.swift \
@@ -644,6 +652,7 @@ if [ "$FAIL" -eq 0 ]; then
             "$ROOT/Sources/BrewAPTParser.swift" \
             "$ROOT/Sources/BrewURLCodes.swift" \
             "$ROOT/Sources/BrewStores.swift" \
+            "$ROOT/Sources/BruAppUpdates.swift" \
             "$ROOT/Sources/BrewSelfUpdate.swift" \
             "$ROOT/Shared/BrewScopedFile.swift" \
             BruStoresStubs.swift LoopbackTestServer.swift \
@@ -682,6 +691,7 @@ if [ "$FAIL" -eq 0 ]; then
             "$ROOT/Sources/BrewAPTParser.swift" \
             "$ROOT/Sources/BrewURLCodes.swift" \
             "$ROOT/Sources/BrewStores.swift" \
+            "$ROOT/Sources/BruAppUpdates.swift" \
             "$ROOT/Sources/BrewSelfUpdate.swift" \
             "$ROOT/Shared/BrewScopedFile.swift" \
             BruStoresStubs.swift LoopbackTestServer.swift \
@@ -723,6 +733,7 @@ if [ "$FAIL" -eq 0 ]; then
             "$ROOT/Sources/BrewAPTParser.swift" \
             "$ROOT/Sources/BrewURLCodes.swift" \
             "$ROOT/Sources/BrewStores.swift" \
+            "$ROOT/Sources/BruAppUpdates.swift" \
             "$ROOT/Sources/BrewSelfUpdate.swift" \
             "$ROOT/Shared/BrewScopedFile.swift" \
             BruStoresStubs.swift LoopbackTestServer.swift \
@@ -764,6 +775,7 @@ if [ "$FAIL" -eq 0 ]; then
             "$ROOT/Sources/BrewAPTParser.swift" \
             "$ROOT/Sources/BrewURLCodes.swift" \
             "$ROOT/Sources/BrewStores.swift" \
+            "$ROOT/Sources/BruAppUpdates.swift" \
             "$ROOT/Sources/BrewSelfUpdate.swift" \
             "$ROOT/Shared/BrewScopedFile.swift" \
             BruStoresStubs.swift LoopbackTestServer.swift \
@@ -902,6 +914,60 @@ if [ "$FAIL" -eq 0 ]; then
         FAIL=1
     elif ! "$WORK/BruSignedAppsShareStoreHostTest"; then
         echo "TEST FAILED: BruSignedAppsShareStoreHostTest.swift" >&2
+        FAIL=1
+    fi
+fi
+
+# v1.3.1 build 31 updates test: numeric version comparison
+# (1.10 > 1.9, 2.0 > 1.9.9, 1.0 == 1.0.0, unparseable versions),
+# updates detection (newer only, same/older/installed-newer/no
+# match/no download URL never listed, newest listing wins),
+# the paid-app gate (already purchased updates free), the record
+# swap (same record in place, version bumped, unsigned, expiry
+# cleared, tweaks + signing options carried over, old file
+# deleted from Apps/ or Signed/, failed update leaves the old
+# version), the Update All outcome report, .tipa == .ipa, and
+# source proof the Apps tab wires the Updates section. Same real
+# sources as BruStoresV113HostTest.swift plus BruAppUpdates.swift.
+# Two fixtures: race.ipa (v1.0) and update-v2.ipa (v2.0, same
+# bundle ID) from make-small-ipa.py's new version argument. The
+# disk section runs only when Documents/BrewStore does not already
+# exist and deletes the tree it creates; see the test file's
+# header. BRU_REPO is passed so the §6 source-proof reads can
+# find the tree.
+echo "--- BruAppUpdatesHostTest.swift"
+FIXTURESUPD="$WORK/fixturesUpdates"
+if [ "$FAIL" -eq 0 ]; then
+    if ! mkdir -p "$FIXTURESUPD" \
+            || ! python3 make-small-ipa.py "$FIXTURESUPD/race.ipa" >/dev/null \
+            || ! python3 make-small-ipa.py "$FIXTURESUPD/update-v2.ipa" "2.0" >/dev/null; then
+        echo "FAILED: make-small-ipa.py" >&2
+        FAIL=1
+    fi
+fi
+cp BruAppUpdatesHostTest.swift "$WORK/main.swift"
+if [ "$FAIL" -eq 0 ]; then
+    if ! "$SWIFTC" -O -I "$WORK" -I "$CZLIB_WORK" \
+            "$ROOT/BrewModels.swift" \
+            "$ROOT/Signing/BrewSigningModels.swift" \
+            "$ROOT/Signing/BrewSigningOptions.swift" \
+            "$ROOT/Signing/ZipArchive.swift" "$ROOT/Signing/ZipInflate.swift" \
+            "$ROOT/Sources/BrewDownloader.swift" \
+            "$ROOT/Sources/BrewPayment.swift" \
+            "$ROOT/Sources/BrewSourceParser.swift" \
+            "$ROOT/Sources/BrewAPTParser.swift" \
+            "$ROOT/Sources/BrewURLCodes.swift" \
+            "$ROOT/Sources/BrewStores.swift" \
+            "$ROOT/Sources/BruAppUpdates.swift" \
+            "$ROOT/Sources/BrewSelfUpdate.swift" \
+            "$ROOT/Shared/BrewScopedFile.swift" \
+            BruStoresStubs.swift LoopbackTestServer.swift \
+            "$WORK/main.swift" "$WORK/SwiftUI.o" "$WORK/UIKit.o" "$WORK/Combine.o" "$WORK/czlib.o" -lz \
+            -o "$WORK/BruAppUpdatesHostTest"; then
+        echo "COMPILE FAILED: BruAppUpdatesHostTest.swift" >&2
+        FAIL=1
+    elif ! BRU_FIXTURES="$FIXTURESUPD" BRU_REPO="$(pwd)/.." "$WORK/BruAppUpdatesHostTest"; then
+        echo "TEST FAILED: BruAppUpdatesHostTest.swift" >&2
         FAIL=1
     fi
 fi

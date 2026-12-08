@@ -30,7 +30,7 @@
 //        sheet.
 //   §2 — the empty-state button is untouched (same HStack, red
 //        plus, bordered style).
-//   §3 — the version bump (1.3.1 build 30) is in all three places.
+//   §3 — the version bump (1.3.1 build 31) is in all three places.
 // Whether the text actually renders next to the "+" on a real
 // iPhone is only verifiable on device — see the queue file's
 // on-device steps.
@@ -139,23 +139,23 @@ if let sourcesDir {
     }
     if let toml = readRoot("ipeddle.toml") {
         check("ipeddle.toml: version 1.3.1", toml.contains("version = \"1.3.1\""))
-        check("ipeddle.toml: build 30", toml.contains("build = \"30\""))
+        check("ipeddle.toml: build 31", toml.contains("build = \"31\""))
     } else {
         check("ipeddle.toml readable", false)
     }
     if let plist = readRoot("Info.plist") {
         check("Info.plist: CFBundleShortVersionString 1.3.1",
               plist.contains("<string>1.3.1</string>"))
-        check("Info.plist: CFBundleVersion 30",
-              plist.contains("<string>30</string>"))
+        check("Info.plist: CFBundleVersion 31",
+              plist.contains("<string>31</string>"))
     } else {
         check("Info.plist readable", false)
     }
     if let models = read("BrewModels.swift") {
         check("BrewModels: version 1.3.1",
               models.contains("static let version = \"1.3.1\""))
-        check("BrewModels: build 30",
-              models.contains("static let build = \"30\""))
+        check("BrewModels: build 31",
+              models.contains("static let build = \"31\""))
     } else {
         check("BrewModels.swift readable", false)
     }

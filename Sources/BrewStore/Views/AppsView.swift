@@ -29,6 +29,30 @@ struct AppsView: View {
     @State private var jitOutcome: BruJITOutcome?
     @State private var stikDebugNotInstalled = false
 
+    // v1.3.1 build 31 (Updates): the in-flight update download
+    // state. `updateTasks` holds the cancellable Task for a per-row
+    // update; `updateAllTask` holds the Update All run (cancelling
+    // it stops the whole run, which is sequential). The Updates
+    // section recomputes from the live library + sources stores,
+    // so it refreshes whenever sources refresh and whenever the
+    // tab appears (onAppear -> reconcile) — no separate polling.
+    @State private var updatingIDs: Set<String> = []
+    @State private var updateProgress: [String: BruDownloadProgress] = [:]
+    @State private var updateTasks: [String: Task<Void, Never>] = [:]
+    @State private var updateAllTask: Task<Void, Never>?
+    @State private var updateAllRunning = false
+    @State private var updateError: String?
+    @State private var updateAllSummary: String?
+    @State private var paymentUpdate: BruAppUpdates.AppUpdate?
+
+    /// The updatable library apps (v1.3.1 build 31): strictly
+    /// newer version of the same bundle ID in an ENABLED source
+    /// (`allApps` is enabled-sources-only), numeric version
+    /// comparison, unparseable versions never listed.
+    private var updates: [BruAppUpdates.AppUpdate] {
+        BruAppUpdates.availableUpdates(libraryApps: state.library.apps, sourceApps: state.sources.allApps)
+    }
+
     /// v1.1.2: the package types the importer accepts — .ipa and
     /// .tipa. A .tipa is a TrollStore package: a zip with exactly
     /// the same structure as an .ipa, distinguished only by the
@@ -70,14 +94,9 @@ struct AppsView: View {
                 emptyState
             } else {
                 List {
+                    updatesSection
                     ForEach(state.library.importing) { item in
-                        HStack(spacing: 12) {
-                            ProgressView()
-                            Text("Importing \(item.name)…")
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                            Spacer()
-                        }
+                        importingRow(item)
                     }
                     ForEach(state.library.apps) { app in
                         appRow(app)
@@ -88,7 +107,125 @@ struct AppsView: View {
         }
     }
 
+    /// One in-flight import row, typed separately from
+    /// `libraryContent` — the List expression is already at the
+    /// type checker's limit (see `updatesSection`).
+    private func importingRow(_ item: BruImportingFile) -> some View {
+        HStack(spacing: 12) {
+            ProgressView()
+            Text("Importing \(item.name)…")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+            Spacer()
+        }
+    }
+
     var body: some View {
+        appsNavigationContent
+            .sheet(item: $jitTarget) { app in
+                BruJITProgressView(title: "Enabling JIT for \(app.name)", stageText: jitStageText)
+                    .interactiveDismissDisabled()
+            }
+            // v1.1.0: real binding — nils jitOutcome on any
+            // dismissal, same stale-state pattern as the dialog.
+            .alert("JIT enabled", isPresented: Binding(
+                get: { jitOutcome?.isSuccess == true },
+                set: { if !$0 { jitOutcome = nil } }
+            ), presenting: jitOutcome) { _ in
+                Button("OK", role: .cancel) { jitOutcome = nil }
+            } message: { outcome in
+                if case .success(let appName) = outcome {
+                    Text(bruJITSuccessMessage(appName: appName))
+                }
+            }
+            // v1.1.0: real binding — nils jitOutcome on any
+            // dismissal, same stale-state pattern as the dialog.
+            .alert("Couldn't enable JIT", isPresented: Binding(
+                get: { jitOutcome?.isFailure == true },
+                set: { if !$0 { jitOutcome = nil } }
+            ), presenting: jitOutcome) { outcome in
+                if case .failure(let app, let failure) = outcome, case .deviceRefused = failure {
+                    Button("Try in StikDebug") {
+                        jitOutcome = nil
+                        tryStikDebugFallback(for: app)
+                    }
+                }
+                Button("OK", role: .cancel) { jitOutcome = nil }
+            } message: { outcome in
+                if case .failure(_, let failure) = outcome {
+                    Text(failure.message)
+                }
+            }
+            .alert("StikDebug isn't installed", isPresented: $stikDebugNotInstalled) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Get it from github.com/StikDebug/StikDebug")
+            }
+            // v1.1.0: real binding — nils importError on any
+            // dismissal, same stale-state pattern as the dialog.
+            .alert("Could not import", isPresented: Binding(
+                get: { importError != nil },
+                set: { if !$0 { importError = nil } }
+            )) {
+                Button("OK", role: .cancel) { importError = nil }
+            } message: {
+                Text(importError ?? "")
+            }
+            // v1.1.0: real binding — nils installFailure on any
+            // dismissal, same stale-state pattern as the dialog.
+            .alert("Could not install", isPresented: Binding(
+                get: { installFailure != nil },
+                set: { if !$0 { installFailure = nil } }
+            )) {
+                Button("OK", role: .cancel) { installFailure = nil }
+            } message: {
+                Text(installFailure?.alertText ?? "")
+            }
+            // v1.3.1 build 31 (Updates): a failed per-row update —
+            // plain text naming the app and the reason; the old
+            // version is left untouched (see updateAppFile).
+            // Real binding — nils updateError on any dismissal.
+            .alert("Could not update", isPresented: Binding(
+                get: { updateError != nil },
+                set: { if !$0 { updateError = nil } }
+            )) {
+                Button("OK", role: .cancel) { updateError = nil }
+            } message: {
+                Text(updateError ?? "")
+            }
+            // v1.3.1 build 31 (Updates): Update All's outcome
+            // report — how many updated, which failed and why,
+            // which need payment. Real binding, same pattern.
+            .alert("Updates finished", isPresented: Binding(
+                get: { updateAllSummary != nil },
+                set: { if !$0 { updateAllSummary = nil } }
+            )) {
+                Button("OK", role: .cancel) { updateAllSummary = nil }
+            } message: {
+                Text(updateAllSummary ?? "")
+            }
+            // v1.3.1 build 31 (Updates): a paid update that was
+            // never purchased opens the payment sheet — the same
+            // sheet Get uses (Pay / unlock code / Patreon) — and
+            // the update starts only after a successful payment
+            // (onPaid fires after the purchase is recorded, so the
+            // download itself never asks again). Cancelling leaves
+            // the old version in place.
+            .sheet(item: $paymentUpdate) { update in
+                BruPaymentSheet(app: update.sourceApp, onPaid: {
+                    startUpdate(update)
+                }, onCancel: {})
+            }
+    }
+
+    /// The navigation stack + list + the first presentations
+    /// (edit sheet, App options dialog, Delete alert), typed
+    /// separately from `body` — the full modifier chain grew past
+    /// what the type checker handles in reasonable time once the
+    /// Updates alerts + payment sheet were added (v1.3.1 build 31).
+    /// The remaining sheets/alerts chain onto this in `body`;
+    /// attaching a sheet/alert to an ancestor works the same.
+    private var appsNavigationContent: some View {
         NavigationStack {
             libraryContent
             .navigationTitle("Apps")
@@ -152,65 +289,6 @@ struct AppsView: View {
             } message: {
                 Text("This removes \(deleteApp?.name ?? "the app") from your library and deletes its file.")
             }
-            .sheet(item: $jitTarget) { app in
-                BruJITProgressView(title: "Enabling JIT for \(app.name)", stageText: jitStageText)
-                    .interactiveDismissDisabled()
-            }
-            // v1.1.0: real binding — nils jitOutcome on any
-            // dismissal, same stale-state pattern as the dialog.
-            .alert("JIT enabled", isPresented: Binding(
-                get: { jitOutcome?.isSuccess == true },
-                set: { if !$0 { jitOutcome = nil } }
-            ), presenting: jitOutcome) { _ in
-                Button("OK", role: .cancel) { jitOutcome = nil }
-            } message: { outcome in
-                if case .success(let appName) = outcome {
-                    Text(bruJITSuccessMessage(appName: appName))
-                }
-            }
-            // v1.1.0: real binding — nils jitOutcome on any
-            // dismissal, same stale-state pattern as the dialog.
-            .alert("Couldn't enable JIT", isPresented: Binding(
-                get: { jitOutcome?.isFailure == true },
-                set: { if !$0 { jitOutcome = nil } }
-            ), presenting: jitOutcome) { outcome in
-                if case .failure(let app, let failure) = outcome, case .deviceRefused = failure {
-                    Button("Try in StikDebug") {
-                        jitOutcome = nil
-                        tryStikDebugFallback(for: app)
-                    }
-                }
-                Button("OK", role: .cancel) { jitOutcome = nil }
-            } message: { outcome in
-                if case .failure(_, let failure) = outcome {
-                    Text(failure.message)
-                }
-            }
-            .alert("StikDebug isn't installed", isPresented: $stikDebugNotInstalled) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text("Get it from github.com/StikDebug/StikDebug")
-            }
-            // v1.1.0: real binding — nils importError on any
-            // dismissal, same stale-state pattern as the dialog.
-            .alert("Could not import", isPresented: Binding(
-                get: { importError != nil },
-                set: { if !$0 { importError = nil } }
-            )) {
-                Button("OK", role: .cancel) { importError = nil }
-            } message: {
-                Text(importError ?? "")
-            }
-            // v1.1.0: real binding — nils installFailure on any
-            // dismissal, same stale-state pattern as the dialog.
-            .alert("Could not install", isPresented: Binding(
-                get: { installFailure != nil },
-                set: { if !$0 { installFailure = nil } }
-            )) {
-                Button("OK", role: .cancel) { installFailure = nil }
-            } message: {
-                Text(installFailure?.alertText ?? "")
-            }
         }
     }
 
@@ -267,6 +345,243 @@ struct AppsView: View {
             editingApp = app
         }
         Button("Cancel", role: .cancel) { actionApp = nil }
+    }
+
+    // MARK: - Updates (v1.3.1 build 31)
+
+    /// The Updates section, typed separately from `libraryContent`
+    /// — the type checker times out on the list expression
+    /// otherwise (same reason `libraryContent` itself is separate
+    /// from `body`). Only when updates exist — no section at all
+    /// when nothing is updatable, so the tab stays uncluttered.
+    /// Detection is numeric per component against ENABLED sources
+    /// only (see BruAppUpdates).
+    @ViewBuilder
+    private var updatesSection: some View {
+        if !updates.isEmpty {
+            Section {
+                ForEach(updates) { update in
+                    updateRow(update)
+                }
+            } header: {
+                HStack {
+                    Text("Updates")
+                    Spacer()
+                    Text(updates.count == 1 ? "1 update" : "\(updates.count) updates")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    Button("Update All") { startUpdateAll() }
+                        .font(.subheadline)
+                        .bold()
+                        .disabled(updateAllRunning || !updatingIDs.isEmpty)
+                }
+            }
+        }
+    }
+
+    /// One row of the Updates section: the installed app's icon
+    /// (the library row's own icon when it has one, else the
+    /// source listing's remote icon), name, bundle ID, installed
+    /// version -> available version, and the Update button.
+    private func updateRow(_ update: BruAppUpdates.AppUpdate) -> some View {
+        HStack(spacing: 12) {
+            if let local = state.library.app(id: update.libraryAppID)?.iconFileURL {
+                BruAppIconView(localIconURL: local, name: update.name, size: 56)
+            } else {
+                BruAppIconView(remoteIconURL: update.sourceApp.iconURL, name: update.name, size: 56)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(update.name)
+                    .font(.headline)
+                    .lineLimit(1)
+                Text(update.bundleID)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(1)
+                Text("\(update.installedVersion) → \(update.availableVersion)")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Spacer()
+            updateButton(for: update)
+        }
+    }
+
+    /// The row's action: live progress + Cancel while the update
+    /// is downloading; the payment label (price or "Pay") when the
+    /// listing is paid and never purchased — tapping it opens the
+    /// payment sheet, and the update starts only after a
+    /// successful payment; otherwise a plain Update button. No
+    /// download URL means no button (the listing could not be
+    /// listed without one, so this is a belt-and-braces guard).
+    /// While Update All is running, per-row buttons are disabled
+    /// (the run owns the queue); while any per-row update is
+    /// running, Update All is disabled.
+    @ViewBuilder
+    private func updateButton(for update: BruAppUpdates.AppUpdate) -> some View {
+        if updatingIDs.contains(update.libraryAppID) {
+            updateProgressView(for: update)
+        } else if let payLabel = payButtonLabel(for: update.sourceApp, isPurchased: state.purchases.isPurchased(bundleID: update.bundleID)) {
+            Button(payLabel) { paymentUpdate = update }
+                .font(.subheadline)
+                .bold()
+                .padding(.horizontal, 18)
+                .padding(.vertical, 6)
+                .background(BrewStore.gradient)
+                .foregroundColor(.white)
+                .cornerRadius(16)
+                .disabled(updateAllRunning || update.sourceApp.downloadURL == nil)
+        } else {
+            Button("Update") { startUpdate(update) }
+                .font(.subheadline)
+                .bold()
+                .padding(.horizontal, 18)
+                .padding(.vertical, 6)
+                .background(BrewStore.gradient)
+                .foregroundColor(.white)
+                .cornerRadius(16)
+                .disabled(updateAllRunning || update.sourceApp.downloadURL == nil)
+        }
+    }
+
+    /// Live download progress for an in-flight update, same shape
+    /// as TodayView's Get progress: a bar when the total is known,
+    /// a spinner otherwise, the downloaded/total text, and Cancel.
+    private func updateProgressView(for update: BruAppUpdates.AppUpdate) -> some View {
+        HStack(spacing: 8) {
+            if let progress = updateProgress[update.libraryAppID] {
+                switch progress {
+                case .progress(let downloaded, let total):
+                    if let fraction = BruDownloader.progressFraction(downloaded: downloaded, total: total) {
+                        ProgressView(value: fraction).frame(width: 44)
+                    } else {
+                        ProgressView().frame(width: 44)
+                    }
+                    Text(BruDownloader.progressText(downloaded: downloaded, total: total))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                case .retrying(_, let message):
+                    ProgressView()
+                    Text(message)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            } else {
+                ProgressView()
+                Text("Starting…")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            Button("Cancel") {
+                // Per-row updates cancel through their own Task;
+                // an Update All run cancels through the run Task
+                // (which stops the whole sequential run).
+                if let task = updateTasks[update.libraryAppID] {
+                    task.cancel()
+                } else {
+                    updateAllTask?.cancel()
+                }
+            }
+            .font(.caption)
+            .bold()
+        }
+    }
+
+    /// Start one update: download the new version, then swap it
+    /// into the library record. A download failure (or a package
+    /// the store refuses) shows a plain alert naming the app and
+    /// the reason — and the old version is left untouched (the
+    /// store only replaces after the new file is in place).
+    /// Cancellation (the Cancel button) is silent: the row just
+    /// goes back to Update.
+    private func startUpdate(_ update: BruAppUpdates.AppUpdate) {
+        guard update.sourceApp.downloadURL != nil else { return }
+        let task = Task {
+            do {
+                try await updateOne(update)
+            } catch is CancellationError {
+                // Cancelled by the user — no alert.
+            } catch {
+                await MainActor.run {
+                    updateError = "Could not update \(update.name): \((error as? BruDownloadError)?.userMessage ?? error.localizedDescription)"
+                }
+            }
+        }
+        updateTasks[update.libraryAppID] = task
+    }
+
+    /// Download one update and swap it into the library record.
+    /// Throws on download failure, cancellation, or an unreadable
+    /// package — the old record and file are untouched on any
+    /// throw (see BruLibraryStore.updateAppFile). The updated app
+    /// lands UNSIGNED: it is ready to sign/install from its row
+    /// through the normal Sign/Edit flow — never auto-signed,
+    /// never auto-installed.
+    private func updateOne(_ update: BruAppUpdates.AppUpdate) async throws {
+        guard let url = update.sourceApp.downloadURL else { return }
+        updatingIDs.insert(update.libraryAppID)
+        defer {
+            updatingIDs.remove(update.libraryAppID)
+            updateProgress.removeValue(forKey: update.libraryAppID)
+            updateTasks.removeValue(forKey: update.libraryAppID)
+        }
+        BruPaths.ensureDirectories()
+        // Same downloader as Get (retry + Range resume + live
+        // progress + Cancel), same destination folder, same file
+        // name rule — a .tipa keeps its extension.
+        let fileName = BruInstallablePackage.downloadFileName(for: url, bundleID: update.bundleID, version: update.availableVersion)
+        let dest = try await BruDownloader.shared.download(from: url, fileName: fileName, directory: BruPaths.downloadsURL) { event in
+            updateProgress[update.libraryAppID] = event
+        }
+        _ = try await state.library.updateAppFile(recordID: update.libraryAppID, fileURL: dest, sourceApp: update.sourceApp)
+    }
+
+    /// Update All: every currently-listed update, one by one in
+    /// order, sequentially (parallel downloads would fight over
+    /// the same downloader state and the same record). Apps that
+    /// need payment are SKIPPED — Update All never opens a payment
+    /// sheet mid-run; their rows keep their Pay button so the user
+    /// can pay for them one by one. When it finishes, a plain
+    /// alert reports the outcome: how many updated, which failed
+    /// (with the reason), which need payment. A cancellation stops
+    /// the run and says so; apps already updated stay updated.
+    private func startUpdateAll() {
+        guard !updateAllRunning else { return }
+        updateAllRunning = true
+        let task = Task {
+            let pending = updates
+            let purchased = Set(state.purchases.purchases.map { $0.bundleID })
+            var updated = 0
+            var failed: [(name: String, reason: String)] = []
+            var skippedPayment = 0
+            var cancelled = false
+            for update in pending {
+                // The list changes as updates land (an updated app
+                // drops off) — skip anything whose record is gone
+                // or that is already being updated from its row.
+                guard state.library.app(id: update.libraryAppID) != nil,
+                      !updatingIDs.contains(update.libraryAppID) else { continue }
+                if BruAppUpdates.needsPayment(for: update.sourceApp, purchasedBundleIDs: purchased) {
+                    skippedPayment += 1
+                    continue
+                }
+                do {
+                    try await updateOne(update)
+                    updated += 1
+                } catch is CancellationError {
+                    cancelled = true
+                    break
+                } catch {
+                    failed.append((name: update.name, reason: (error as? BruDownloadError)?.userMessage ?? error.localizedDescription))
+                }
+            }
+            await MainActor.run {
+                updateAllRunning = false
+                updateAllTask = nil
+                updateAllSummary = BruAppUpdates.summary(updated: updated, failed: failed, skippedPayment: skippedPayment, cancelled: cancelled)
+            }
+        }
+        updateAllTask = task
     }
 
     // MARK: - Empty state

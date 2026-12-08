@@ -18,7 +18,7 @@ enum BrewStore {
     static let appName = "BrewStore"
     static let bundleID = "com.speakthepeak.brewstore"
     static let version = "1.3.1"
-    static let build = "30"
+    static let build = "31"
     /// Orange-Red palette.
     static let red = Color(red: 1.0, green: 0.23, blue: 0.19)      // #FF3B30
     static let orange = Color(red: 1.0, green: 0.42, blue: 0.0)    // #FF6A00

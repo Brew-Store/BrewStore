@@ -1108,6 +1108,85 @@ final class BruLibraryStore: ObservableObject {
         return app
     }
 
+    /// Replace a library app's file with a newly downloaded version
+    /// (v1.3.1 build 31, Updates). Mirrors importIPA's move/copy +
+    /// plist/icon read, but updates the SAME record in place instead
+    /// of inserting a new one: version bumped, unsigned, expiry
+    /// cleared, tweaks + signing options carried over, dateAdded
+    /// kept, icon refreshed from the new file when it has one.
+    /// The record is only touched AFTER the new file is safely in
+    /// place and readable — a failed move/copy/read throws first,
+    /// and an unreadable package throws after removing the staged
+    /// file, so a failed update leaves the old version (and its
+    /// file) exactly as it was. The old file is deleted from
+    /// wherever it lived (Apps/ or Signed/); the replacement always
+    /// lands in Apps/ unsigned, and the JIT mark is cleared with
+    /// the signed binary (an unsigned app cannot have JIT).
+    func updateAppFile(recordID: String, fileURL: URL, sourceApp: BruApp) async throws -> BruLibraryApp {
+        guard let idx = apps.firstIndex(where: { $0.id == recordID }) else {
+            throw BruAppUpdateError.recordNotFound
+        }
+        let old = apps[idx]
+        let uniqueName = UUID().uuidString + "-" + fileURL.lastPathComponent
+        let destination = BruPaths.appsURL.appendingPathComponent(uniqueName)
+        let result = try await Task.detached { () -> (name: String, bundleID: String, version: String, iconPNG: Data?) in
+            try FileManager.default.createDirectory(at: BruPaths.appsURL, withIntermediateDirectories: true)
+            if BruLibraryStore.shouldMove(sourceURL: fileURL) {
+                do {
+                    try FileManager.default.moveItem(at: fileURL, to: destination)
+                } catch {
+                    try? FileManager.default.removeItem(at: destination)
+                    try FileManager.default.copyItem(at: fileURL, to: destination)
+                    try? FileManager.default.removeItem(at: fileURL)
+                }
+            } else {
+                try FileManager.default.copyItem(at: fileURL, to: destination)
+            }
+            let info = BruIpaInfo.read(from: destination)
+            return (info.displayName, info.bundleID, info.version, info.icon?.pngData())
+        }.value
+        // The new file is in place. A package whose plist yields no
+        // bundle ID is not the app we asked for (corrupt download,
+        // or an HTML error page saved as .ipa) — refuse it and
+        // leave the old version untouched (the staged new file is
+        // removed).
+        guard !result.bundleID.isEmpty else {
+            try? FileManager.default.removeItem(at: destination)
+            throw BruAppUpdateError.unreadablePackage
+        }
+        // Safe to drop the old file now — from Apps/ or Signed/.
+        try? FileManager.default.removeItem(at: old.fileURL)
+        var iconFileName = old.iconFileName
+        if let png = result.iconPNG {
+            let iconName = "\(old.id).png"
+            try? FileManager.default.createDirectory(at: BruPaths.iconsURL, withIntermediateDirectories: true)
+            if (try? png.write(to: BruPaths.iconsURL.appendingPathComponent(iconName))) != nil {
+                // A fresh icon replaced the old one: drop the old
+                // icon file when it was a different file (e.g. a
+                // custom icon picked in the Edit sheet).
+                if let oldIcon = old.iconFileName, oldIcon != iconName,
+                   let oldIconURL = old.iconFileURL {
+                    try? FileManager.default.removeItem(at: oldIconURL)
+                }
+                iconFileName = iconName
+            }
+        }
+        let info = BruAppUpdates.resolveUpdateInfo(
+            fileDisplayName: result.name, fileBundleID: result.bundleID,
+            fileVersion: result.version, sourceApp: sourceApp,
+            oldName: old.name, oldBundleID: old.bundleID, oldVersion: old.version)
+        let updated = BruAppUpdates.applyUpdate(
+            to: old, newFileName: uniqueName, info: info,
+            newSourceName: sourceApp.sourceName, newIconFileName: iconFileName)
+        apps[idx] = updated
+        BruJITManager.shared.clearEnabled(bundleID: old.bundleID)
+        if updated.bundleID != old.bundleID {
+            BruJITManager.shared.clearEnabled(bundleID: updated.bundleID)
+        }
+        save()
+        return updated
+    }
+
     /// Insert or replace a signed library record after a successful
     /// sign. When the signed app came from a library app, the
     /// unsigned record is flipped to signed (same id, tweaks and

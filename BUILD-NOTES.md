@@ -1,5 +1,176 @@
 # BruStore v1.0.2 — build notes (coordinator, 2026-12-05/06)
 
+## v1.3.1 build 31 — update apps (2026-12-08)
+
+- Version 1.3.1 build 31 in all three places (`ipedle.toml` —
+  double d —, `Info.plist`, `BrewModels.swift`). The v1.1.4 toolbar
+  test, the self-update test §7f and the orientation test all
+  hard-pin the build number — updated 30 -> 31 in all three.
+- **What it does.** The Apps tab has a new **Updates** section at
+  the top — only when updates exist; when nothing is updatable the
+  section is absent, so the tab stays uncluttered. No new tab.
+  Each row shows the app's name/icon, installed version ->
+  available version, and an **Update** button; the section header
+  shows the update count ("1 update" / "N updates") and an
+  **Update All** button.
+  - Detection: each library app's installed version against the
+    NEWEST listing of the same bundle ID across ENABLED sources
+    only (the section reads `BruSourceStore.allApps`, which is
+    enabled-sources-only — a disabled source's listing never
+    reaches detection). Matching is by bundle ID regardless of
+    where the library app came from (source download or IPA
+    import). Version comparison is numeric per component ("1.10"
+    > "1.9", "2.0" > "1.9.9", "1.0" == "1.0.0") — never plain
+    string comparison. An app counts only when the source version
+    is strictly newer. A source listing with an unparseable version
+    ("1.0-beta", "v1.2", "") or no download URL is never listed;
+    an installed version that is unparseable, equal, or newer than
+    every source version is never listed. `.tipa` exactly like
+    `.ipa` (the download file name keeps the extension).
+  - Update flow: tapping Update downloads the new version through
+    the same downloader as Get (retry + Range resume + live
+    progress + Cancel, same Downloads/ folder, same file-name
+    rule), then `BruLibraryStore.updateAppFile` swaps it into the
+    SAME library record in place (same id, dateAdded kept, chosen
+    tweaks + signing options carried over, icon refreshed from the
+    new file when it has one). The updated app lands UNSIGNED,
+    ready to sign/install from its row through the normal Sign/Edit
+    flow — never auto-signed, never auto-installed. The old file is
+    deleted (from Apps/ or Signed/), the replacement always lands
+    in Apps/. If the download fails, a plain alert names the app
+    and the reason ("Could not update <name>: <reason>") and the
+    old version is left untouched — the store only replaces after
+    the new file is in place and readable; an unreadable package
+    (corrupt download, HTML error page saved as .ipa) is refused
+    the same way, and a record deleted mid-download reports
+    plainly instead of crashing.
+  - Update All downloads the updates one by one in order
+    (sequential — parallel downloads would fight over the same
+    downloader state and the same record) and reports the outcome
+    in a plain alert ("Updated N apps." + which failed and why +
+    which need payment + whether it was stopped). Per-row Update
+    buttons are disabled while Update All runs, and Update All is
+    disabled while any per-row update runs, so the queue is never
+    double-driven. Cancelling stops the run; apps already updated
+    stay updated.
+  - Paid apps: an update for an app already purchased (a record in
+    purchases.json) is FREE — it never asks to pay again. A paid
+    app never purchased shows its price / "Pay" button instead of
+    Update and opens the same payment sheet Get uses (Pay / unlock
+    code / Patreon); the update starts only after a successful
+    payment. Update All SKIPS apps that need payment (it never
+    opens a payment sheet mid-run) and names them in its report,
+    so the user can pay for them one by one. First-time Get
+    behaviour is untouched.
+  - Refresh: the list recomputes from the live library + sources
+    stores, so it refreshes whenever sources refresh and whenever
+    the Apps tab appears (onAppear -> reconcile). No separate
+    background polling, no new scheduled work.
+- **Logic.** Pure `BruAppUpdates`
+  (`Sources/BrewStore/Sources/BruAppUpdates.swift`, Foundation
+  only): `parseVersion` (nil for anything but dot-separated
+  ASCII digits; leading zeros stripped), `compareVersions`
+  (digit-length then lexicographic per component, so a 30-digit
+  component cannot overflow an Int; missing trailing components
+  count as zero), `availableUpdates(libraryApps:sourceApps:)`
+  (newest parseable listing per bundle ID wins, first wins on a
+  tie), `needsPayment(for:purchasedBundleIDs:)`,
+  `resolveUpdateInfo` (file values win, then source listing,
+  then old record — an update never blanks a field),
+  `applyUpdate` (same record, unsigned, expiry cleared),
+  `summary(updated:failed:skippedPayment:cancelled:)` (plain
+  language). `BruLibraryStore.updateAppFile` (in BrewStores.swift)
+  mirrors `importIPA`'s move/copy + plist/icon read, then applies
+  the swap and clears the JIT mark with the signed binary.
+- **Host tests.** New `BruAppUpdatesHostTest` (127 checks):
+  version comparison (1.10 vs 1.9, equal, multi-component,
+  leading zeros, 30-digit no-overflow, unparseable), detection
+  (newer / same / older / installed-newer / no match / no
+  download URL / unparseable either side / newest-of-two
+  listings / library order), the paid-app gate (paid unpurchased
+  / paid purchased / free / price-0 / Patreon / another app's
+  purchase), resolve + applyUpdate (file-wins, fallbacks, same id,
+  dateAdded kept, tweaks + options carried, expiry cleared, icon
+  kept when the new file has none), the Update All summary
+  strings, `.tipa` == `.ipa`, source proof the Apps tab wires the
+  section / count / Update All / enabled-only detection / payment
+  sheet / failure alert / outcome report, and a real disk section
+  (import v1.0 -> update to 2.0 on the real store: same id,
+  version bumped, unsigned, old file gone, new file in Apps/,
+  tweaks + options carried; missing file / unreadable package
+  leave the old version; a signed record's Signed/ file is
+  deleted and the replacement lands in Apps/ unsigned; missing
+  record throws). `make-small-ipa.py` takes an optional version
+  argument for the update-v2.ipa (2.0) fixture.
+- **Two fixes the suite caught while building.**
+  - `BrewStores.swift` now references `BruAppUpdates`, so all 13
+    host-test compile blocks that build the real store had to add
+    `BruAppUpdates.swift` — the first full-suite run failed to
+    compile `BruSignedAppIconV119HostTest` until that was done.
+    (Any future file `BrewStores.swift` references needs the same
+    treatment in `run-host-tests.sh`.)
+  - The AppsDialog host test counts real-Binding presentations in
+    AppsView (6 -> 8: the two new Updates alerts use the same
+    real-Binding pattern).
+  - The orientation test compares the delivered IPA against the
+    source build, so it fails until the new IPA is delivered —
+    build the IPA first, then run the suite.
+- **Type-checker split (AppsView).** Adding the section + two
+  alerts + payment sheet pushed `libraryContent` and then `body`
+  past what the compiler type-checks in reasonable time. Split
+  the same way the file already splits: the Updates section is
+  its own `updatesSection` property, the in-flight import row is
+  its own `importingRow(_:)` function, and the navigation stack +
+  first presentations (edit sheet, App options dialog, Delete
+  alert) are their own `appsNavigationContent` property, with the
+  remaining sheets/alerts chained onto it in `body`. No behaviour
+  changed — sheets/alerts attached to an ancestor work the same.
+- **Deliverable.** `~/workspace/your_files/BrewStore-v1.3.1-build31.ipa`,
+  7,914,017 bytes, MD5 `a95865cbca3f943ff6bca6aa0cd0fc4a`,
+  Info.plist read back 1.3.1/31, bundle
+  `com.speakthepeak.brewstore`, min iOS 17.0, unsigned,
+  `unzip -t` clean, Python testzip clean, ipedle inspect OK.
+  Binary strings: `BruAppUpdates` x158, `BruAppUpdateError` x41,
+  `BruSelfInstallPromptWatch` x34 (build-29 countdown fix),
+  `BruSourceBackup` x4 (build 30), zero v1.3.2-only symbols
+  (`BruFileManager`, `BruArchive`, `BruPlist`, `BruFileNavigator`,
+  `BruFileOps`, `BruImageViewer`, `BruVideoPlayer`,
+  `BruCertificateMatch` all 0). "Update All" does not appear as
+  contiguous bytes in the binary — it is a 10-character Swift
+  string literal stored in small-string form (same documented
+  encoding as other short literals); the Updates code is proven
+  in by `Updates` x183 and `updateAppFile` x12, and the label is
+  asserted in source by the host test. Builds 28/29/30 MD5s
+  unchanged. Nothing published — IPA only, Devon decides.
+- **Full host suite: 1751 passed, 0 failed** (32 test binaries,
+  incl. the new updates test 127/127; the orientation test passes
+  now the build-31 IPA is delivered).
+
+### Honest gaps (v1.3.1 build 31 — host-proven only, NOT verified on a real iPhone)
+
+- The Updates UI is source proof + logic tests (SwiftUI does not
+  compile on the Linux host). On-device steps: (1) add a source
+  with a newer version of an installed app — the Updates section
+  appears at the top of the Apps tab with the count, showing
+  installed -> available; (2) tap Update — it downloads with
+  progress, the row becomes the new version UNSIGNED, the old
+  file is gone, and signing/installing from the row works as
+  normal; (3) Update All with two updates — both land, alert
+  reports "Updated 2 apps."; (4) an already-purchased paid app
+  updates without asking to pay; a paid app never purchased shows
+  Pay and opens the payment sheet; (5) no section when nothing is
+  updatable, and no update listed for a same/older version, a
+  disabled source, or an app in no source.
+- Host icon note: the Linux UIImage stub's `pngData()` returns
+  nil, so host imports never cache icons — the disk test proves
+  the icon bytes are readable from the fixture and that an
+  existing icon name survives the swap, but the on-device
+  icon-refresh path (new file's icon overwriting `<id>.png`)
+  still needs Devon's phone to confirm.
+- The build-29 countdown fix, build-30 backup, Patreon login and
+  the build-28 scroll fix still await the same on-device checks
+  as before.
+
 ## v1.3.1 build 30 — source backup export / import (2026-12-08)
 
 - Version 1.3.1 build 30 in all three places (`ipedle.toml` —
