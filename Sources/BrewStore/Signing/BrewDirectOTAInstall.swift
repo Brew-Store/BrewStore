@@ -172,6 +172,16 @@ final class BruDirectOTAInstaller: ObservableObject {
                 payloadURLString: nil
             ))
         }
+        // v1.3.1 build 29: installd fetches the .ipa from this
+        // server only after the user taps Install on the system
+        // prompt — that fetch is the countdown's definitive
+        // Install signal (it resolves the case where tapping
+        // Install leaves the app in the foreground and the
+        // lifecycle alone would conclude Cancel). The watcher
+        // ignores the call unless armed for a self-install, so
+        // this is set for every install, not just BrewStore's.
+        otaServer.onIPAFetch = { BruSelfInstallCountdown.shared.noteInstallFetch() }
+
         let payloadURLString = bruOTAPayloadURLString(port: otaServer.port, host: otaServer.advertisedHost)
         let payloadURL = URL(string: payloadURLString)
 
@@ -195,12 +205,15 @@ final class BruDirectOTAInstaller: ObservableObject {
             //    Keep the server alive for installd (120s grace).
             scheduleOTAStopAfterGrace()
             if await UIApplication.shared.open(installURL) {
-                // v1.3.0: the install is handed off to iOS now —
-                // only then, and only when the app being installed
-                // IS BrewStore, start the 3-2-1 countdown that
-                // suspends the app so the replacement can carry
-                // on. Any other app: no countdown, ever.
-                BruSelfInstallCountdown.shared.beginIfSelf(bundleID: bundleID)
+                // v1.3.1 build 29: the install is handed off to iOS
+                // now — but the countdown does NOT start here. The
+                // prompt watcher is armed instead: the countdown
+                // starts only after the prompt outcome confirms
+                // Install (the app backgrounded), and a Cancel
+                // (prompt dismissed, app active again, never
+                // backgrounded) starts no countdown and suspends
+                // nothing. Only for BrewStore itself.
+                BruSelfInstallCountdown.shared.armIfSelf(bundleID: bundleID)
                 return .systemPromptOpened
             }
             // iOS 18 fallback: a direct itms-services open can be
@@ -208,10 +221,11 @@ final class BruDirectOTAInstaller: ObservableObject {
             // navigation works — the server's /install page redirects
             // to the same itms-services URL.
             if let pageURL = otaServer.installPageURL, await UIApplication.shared.open(pageURL) {
-                // v1.3.0: same handoff as above (see the direct-open
-                // path) — the countdown starts only after iOS took
-                // the link, and only for BrewStore itself.
-                BruSelfInstallCountdown.shared.beginIfSelf(bundleID: bundleID)
+                // v1.3.1 build 29: same arming as above (see the
+                // direct-open path) — the countdown starts only
+                // after the prompt outcome confirms Install, and
+                // only for BrewStore itself.
+                BruSelfInstallCountdown.shared.armIfSelf(bundleID: bundleID)
                 return .systemPromptOpened
             }
             return .failure(BruDirectOTAInstallFailure(

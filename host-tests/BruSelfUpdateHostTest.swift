@@ -5,13 +5,23 @@
 // self-install countdown (3→2→1 + suspend), and the launch
 // "Update Found" popup.
 //
+// v1.3.1 build 29: the countdown no longer starts when the
+// install is handed off — the installer ARMS a prompt watcher
+// (BruSelfInstallPromptWatch) and the countdown starts only
+// after the system prompt's outcome is known: Install (the app
+// backgrounded after the prompt) runs the countdown/suspend
+// path; Cancel (prompt dismissed, app active again, never
+// backgrounded) starts no countdown and suspends nothing.
+//
 // WHAT THIS TEST CAN AND CANNOT PROVE ON THE LINUX HOST:
 // The pure logic (release decode, version compare, check-result
 // mapping, trigger detection, countdown state machine, button
-// pre-flight) runs for real — it is Foundation-only. The UIKit
-// halves (the countdown UIAlertController + suspend, the SwiftUI
-// alerts, the sign/install flow) cannot compile on Linux, so
-// those are source proof, stated as such in each section:
+// pre-flight, prompt-outcome state machine) runs for real — it
+// is Foundation-only. The UIKit halves (the countdown
+// UIAlertController + suspend, the SwiftUI alerts, the
+// sign/install flow, the scene-phase feed) cannot compile on
+// Linux, so those are source proof, stated as such in each
+// section:
 //   §1 — GitHub release decode (real decode).
 //   §2 — Version comparison (real compare).
 //   §3 — Launch-check result mapping (real mapping).
@@ -22,11 +32,24 @@
 //        popup strings, the suspend call after the install
 //        handoff, the launch-check wiring, no auto-download from
 //        the popup, the Settings flow's no-certificate message and
-//        unsigned-IPA deletion.
+//        unsigned-IPA deletion, the prompt-watcher arming +
+//        lifecycle feed.
+//   §8 — Prompt-outcome state machine (real decisions).
 // Whether the countdown actually shows and the app actually
 // suspends on a real iPhone — and whether the real GitHub release
 // round-trips — is only verifiable on device AFTER the publish
 // step (the repo does not exist yet at build time).
+// NOTE (build 29, honest limit): the lifecycle alone cannot
+// tell Install from Cancel when tapping Install leaves the app
+// in the foreground — the app stays frontmost while the new
+// version downloads, never backgrounding — so the watcher ALSO
+// listens for the installd fetch: installd only fetches the
+// .ipa from BrewStore's own embedded OTA server after the user
+// taps Install, so a fetch observed while armed IS Install,
+// whatever the app does on screen (see §8j + §7h). Cancel
+// produces no fetch, so no countdown ever starts on a Cancel.
+// Only Devon can confirm on device that tapping Install shows
+// the countdown and tapping Cancel shows nothing.
 
 import Foundation
 
@@ -195,6 +218,152 @@ if case .ready(let version, let url) = BruSelfUpdate.precheck(hasCertificate: tr
 check("§6: failed check + cert → nil (button reports the check failure, never downloads)",
       BruSelfUpdate.precheck(hasCertificate: true, check: .unavailable, currentVersion: "1.3.0") == nil)
 
+// MARK: - §8. Prompt-outcome state machine (v1.3.1 build 29, real logic)
+//
+// The decision (triggered → prompt-shown → cancelled |
+// install-started) is pure and host-testable; only the UIKit
+// presenter + the scene-phase feed are source proof (§7b/§7c/§7g).
+
+let selfID = "com.speakthepeak.brewstore"
+
+// §8a. Idle: every event is a no-op — no countdown, no cancel.
+var watch = BruSelfInstallPromptWatch()
+check("§8a: idle watcher starts idle, prompt not shown", watch.state == .idle && !watch.promptShown)
+check("§8a: idle + background → none (no countdown)", watch.noteBackgrounded() == .none && watch.state == .idle)
+check("§8a: idle + became-active → none", watch.noteBecameActive() == .none && watch.state == .idle)
+check("§8a: idle + confirmCancel → none", watch.confirmCancel() == .none && watch.state == .idle)
+watch.notePromptShown()
+check("§8a: idle + prompt-shown is a no-op", watch.state == .idle && !watch.promptShown)
+
+// §8b. Arming: only BrewStore's own bundle ID arms the watcher.
+check("§8b: arming with another app's bundle ID leaves the watcher idle",
+      watch.arm(bundleID: "com.example.app") == .none && watch.state == .idle)
+check("§8b: arming with an empty bundle ID leaves the watcher idle",
+      watch.arm(bundleID: "") == .none && watch.state == .idle)
+watch.arm(bundleID: selfID)
+check("§8b: arming with BrewStore's bundle ID arms the watcher",
+      watch.state == .armed && !watch.promptShown)
+
+// §8c. Install path: backgrounded after the trigger → countdown.
+var installWatch = BruSelfInstallPromptWatch()
+installWatch.arm(bundleID: selfID)
+installWatch.notePromptShown()
+check("§8c: prompt shown while armed records it", installWatch.promptShown && installWatch.state == .armed)
+check("§8c: backgrounded after the trigger → startCountdown",
+      installWatch.noteBackgrounded() == .startCountdown && installWatch.state == .installStarted)
+check("§8c: installStarted + became-active → none (reopening mid-download does not cancel)",
+      installWatch.noteBecameActive() == .none && installWatch.state == .installStarted)
+check("§8c: installStarted + background → none (already decided)",
+      installWatch.noteBackgrounded() == .none && installWatch.state == .installStarted)
+check("§8c: installStarted + confirmCancel → none",
+      installWatch.confirmCancel() == .none && installWatch.state == .installStarted)
+
+// §8d. Cancel path: prompt dismissed, app active again, never backgrounded.
+var cancelWatch = BruSelfInstallPromptWatch()
+cancelWatch.arm(bundleID: selfID)
+cancelWatch.notePromptShown()
+check("§8d: became-active after the prompt → beginCancelConfirmation (NOT cancelled yet)",
+      cancelWatch.noteBecameActive() == .beginCancelConfirmation && cancelWatch.state == .confirmingCancel)
+check("§8d: grace timer fires with the app still active → cancelled (no countdown, no suspend)",
+      cancelWatch.confirmCancel() == .cancelled && cancelWatch.state == .cancelled)
+check("§8d: cancelled + background → none (a later backgrounding is not an Install)",
+      cancelWatch.noteBackgrounded() == .none && cancelWatch.state == .cancelled)
+check("§8d: cancelled + became-active → none",
+      cancelWatch.noteBecameActive() == .none && cancelWatch.state == .cancelled)
+
+// §8e. A transient active blip on the Install path must not fake a Cancel.
+var blipWatch = BruSelfInstallPromptWatch()
+blipWatch.arm(bundleID: selfID)
+blipWatch.notePromptShown()
+check("§8e: brief active moment → beginCancelConfirmation (candidate only, not a Cancel)",
+      blipWatch.noteBecameActive() == .beginCancelConfirmation && blipWatch.state == .confirmingCancel)
+check("§8e: backgrounded inside the grace window → startCountdown (Install wins)",
+      blipWatch.noteBackgrounded() == .startCountdown && blipWatch.state == .installStarted)
+check("§8e: the late grace timer is a no-op once Install decided",
+      blipWatch.confirmCancel() == .none && blipWatch.state == .installStarted)
+
+// §8f. The prompt never appeared: disarm at once, no countdown.
+var noPromptWatch = BruSelfInstallPromptWatch()
+noPromptWatch.arm(bundleID: selfID)
+check("§8f: became-active with the prompt never shown → cancelled (nothing to watch)",
+      noPromptWatch.noteBecameActive() == .cancelled && noPromptWatch.state == .cancelled)
+check("§8f: that disarm never starts a countdown",
+      noPromptWatch.noteBackgrounded() == .none && noPromptWatch.state == .cancelled)
+
+// §8g. The countdown never starts before the prompt outcome is known.
+var armedOnly = BruSelfInstallPromptWatch()
+armedOnly.arm(bundleID: selfID)
+check("§8g: arming alone never starts the countdown", armedOnly.state == .armed)
+armedOnly.notePromptShown()
+check("§8g: the prompt showing alone never starts the countdown", armedOnly.state == .armed)
+check("§8g: only backgrounding starts the countdown",
+      armedOnly.noteBackgrounded() == .startCountdown)
+
+// §8h. Re-arming and reset: a terminal watcher can watch again.
+var rearmWatch = BruSelfInstallPromptWatch()
+rearmWatch.arm(bundleID: selfID)
+rearmWatch.notePromptShown()
+_ = rearmWatch.noteBecameActive()
+_ = rearmWatch.confirmCancel()
+rearmWatch.arm(bundleID: selfID)
+check("§8h: cancelled watcher re-arms for a later self-install (prompt flag reset)",
+      rearmWatch.state == .armed && !rearmWatch.promptShown)
+var resetWatch = BruSelfInstallPromptWatch()
+resetWatch.arm(bundleID: selfID)
+resetWatch.notePromptShown()
+_ = resetWatch.noteBackgrounded()
+resetWatch.reset()
+check("§8h: reset returns a terminal watcher to idle",
+      resetWatch.state == .idle && !resetWatch.promptShown)
+
+// §8i. The Cancel grace delay is the documented 1.5 s.
+check("§8i: Cancel grace delay is 1.5 s", BruSelfInstallPromptWatch.cancelConfirmationDelay == 1.5)
+
+// §8j. The installd fetch (v1.3.1 build 29): installd only
+// fetches the .ipa from the embedded OTA server after the user
+// taps Install, so a fetch observed while armed IS Install —
+// whatever the app does on screen. Cancel produces no fetch.
+var fetchWatch = BruSelfInstallPromptWatch()
+fetchWatch.arm(bundleID: selfID)
+fetchWatch.notePromptShown()
+check("§8j: fetch while armed → startCountdown (Install, app still foreground)",
+      fetchWatch.noteInstallFetch() == .startCountdown && fetchWatch.state == .installStarted)
+check("§8j: the fetch is recorded on the watcher", fetchWatch.installFetchObserved)
+check("§8j: fetch after Install decided → none (already decided)",
+      fetchWatch.noteInstallFetch() == .none && fetchWatch.state == .installStarted)
+var fetchBlipWatch = BruSelfInstallPromptWatch()
+fetchBlipWatch.arm(bundleID: selfID)
+fetchBlipWatch.notePromptShown()
+_ = fetchBlipWatch.noteBecameActive()
+check("§8j: fetch inside the Cancel grace window → startCountdown (fetch wins, not Cancel)",
+      fetchBlipWatch.noteInstallFetch() == .startCountdown && fetchBlipWatch.state == .installStarted)
+check("§8j: the late grace timer is a no-op once the fetch decided Install",
+      fetchBlipWatch.confirmCancel() == .none && fetchBlipWatch.state == .installStarted)
+var fetchIdleWatch = BruSelfInstallPromptWatch()
+check("§8j: fetch while idle → none (no self-install armed)",
+      fetchIdleWatch.noteInstallFetch() == .none && fetchIdleWatch.state == .idle)
+check("§8j: an idle fetch is not recorded", !fetchIdleWatch.installFetchObserved)
+var fetchOtherWatch = BruSelfInstallPromptWatch()
+fetchOtherWatch.arm(bundleID: "com.example.other")
+check("§8j: fetch for a non-BrewStore install → none (watcher never armed)",
+      fetchOtherWatch.noteInstallFetch() == .none && fetchOtherWatch.state == .idle)
+var fetchCancelledWatch = BruSelfInstallPromptWatch()
+fetchCancelledWatch.arm(bundleID: selfID)
+fetchCancelledWatch.notePromptShown()
+_ = fetchCancelledWatch.noteBecameActive()
+_ = fetchCancelledWatch.confirmCancel()
+check("§8j: fetch after Cancel confirmed → none (a later fetch is not this install)",
+      fetchCancelledWatch.noteInstallFetch() == .none && fetchCancelledWatch.state == .cancelled)
+var fetchRearmWatch = BruSelfInstallPromptWatch()
+fetchRearmWatch.arm(bundleID: selfID)
+fetchRearmWatch.notePromptShown()
+_ = fetchRearmWatch.noteInstallFetch()
+fetchRearmWatch.reset()
+check("§8j: reset clears the fetch flag for the next install",
+      fetchRearmWatch.state == .idle && !fetchRearmWatch.installFetchObserved)
+fetchRearmWatch.arm(bundleID: selfID)
+check("§8j: re-armed watcher has no stale fetch flag", !fetchRearmWatch.installFetchObserved)
+
 // MARK: - §7. Source proof (SwiftUI / UIKit halves — see the header)
 
 // Same convention as BruAppRowTapHostTest's $BRU_REPO (else the
@@ -261,16 +430,51 @@ if let sourcesDir, let repoRoot {
         check("Sources/BrewSelfUpdate.swift readable", false)
     }
 
-    // §7b. The countdown presenter: suspend trick + 1-second ticks.
+    // §7b. The countdown presenter: suspend trick + 1-second ticks
+    // + the build-34 prompt watcher (arm, don't start).
     if let countdownFile = read("Signing/BrewSelfInstallCountdown.swift") {
         check("§7b: presenter suspends with the standard trick (NSSelectorFromString(\"suspend\"))",
               countdownFile.contains("NSSelectorFromString(\"suspend\")"))
         check("§7b: presenter does NOT use #selector on the private method (it cannot compile in Swift)",
               !countdownFile.contains("#selector(NSXPCConnection.suspend)")
                 && !countdownFile.contains("#selector(UIApplication.suspend)"))
-        check("§7b: presenter only starts for BrewStore itself (beginIfSelf guards on isSelfInstall)",
-              countdownFile.contains("func beginIfSelf(bundleID: String)")
+        check("§7b: presenter arms the watcher for BrewStore itself (armIfSelf guards on isSelfInstall)",
+              countdownFile.contains("func armIfSelf(bundleID: String)")
                 && countdownFile.contains("guard BruSelfUpdate.isSelfInstall(bundleID: bundleID)"))
+        check("§7b: arming never starts the countdown directly (no beginIfSelf anywhere; begin() is called exactly twice — the two Install paths: backgrounded and install-fetch)",
+              !countdownFile.contains("beginIfSelf")
+                && countdownFile.components(separatedBy: "\n        begin()\n").count - 1 == 2)
+        check("§7b: presenter holds the pure prompt-outcome watcher",
+              countdownFile.contains("private var watch = BruSelfInstallPromptWatch()"))
+        check("§7b: presenter feeds the watcher the three lifecycle events",
+              countdownFile.contains("func notePromptShown()")
+                && countdownFile.contains("func noteBackgrounded()")
+                && countdownFile.contains("func noteBecameActive()"))
+        check("§7b: presenter feeds the watcher the installd-fetch event too (second Install signal)",
+              countdownFile.contains("func noteInstallFetch()")
+                && countdownFile.contains("watch.noteInstallFetch() == .startCountdown"))
+        check("§7b: backgrounded while armed runs the countdown path (Install wins)",
+              countdownFile.contains("watch.noteBackgrounded() == .startCountdown"))
+        check("§7b: became-active starts only a Cancel confirmation (grace delay, not a Cancel)",
+              countdownFile.contains("watch.noteBecameActive() == .beginCancelConfirmation")
+                && countdownFile.contains("BruSelfInstallPromptWatch.cancelConfirmationDelay"))
+        check("§7b: the grace timer confirms Cancel only if the app never backgrounded",
+              countdownFile.contains("func confirmCancel()")
+                && countdownFile.contains("watch.confirmCancel() == .cancelled"))
+        check("§7b: a pending Cancel confirmation is dropped when the app backgrounds",
+              countdownFile.contains("cancelConfirmationTask?.cancel()"))
+        check("§7b: begin() skips the popup when already backgrounded and suspends at once",
+              countdownFile.contains("if UIApplication.shared.applicationState == .background {"))
+        if let bgRange = countdownFile.range(of: "if UIApplication.shared.applicationState == .background {"),
+           let alertRange = countdownFile.range(of: "let alert = UIAlertController(") {
+            check("§7b: the background check runs before any popup is built",
+                  bgRange.lowerBound < alertRange.lowerBound)
+            let bgBlock = String(countdownFile[bgRange.lowerBound..<alertRange.lowerBound])
+            check("§7b: the backgrounded path suspends (no alert, no timer)",
+                  bgBlock.contains("Self.suspendApp()") && bgBlock.contains("return"))
+        } else {
+            check("§7b: background check + alert found in begin()", false)
+        }
         check("§7b: presenter ticks once per second (two 1-second sleeps: 3→2→1, then the final hold)",
               countdownFile.components(separatedBy: "Task.sleep(for: .seconds(1))").count - 1 == 2)
         check("§7b: presenter updates the popup title each tick",
@@ -283,20 +487,22 @@ if let sourcesDir, let repoRoot {
         check("Signing/BrewSelfInstallCountdown.swift readable", false)
     }
 
-    // §7c. The hook: install handoff first, countdown second.
+    // §7c. The hook: install handoff first, watcher armed second,
+    // countdown only after the prompt outcome confirms Install.
     if let ota = read("Signing/BrewDirectOTAInstall.swift") {
-        let hookCount = ota.components(separatedBy: "BruSelfInstallCountdown.shared.beginIfSelf(bundleID: bundleID)").count - 1
-        check("§7c: installer calls beginIfSelf on both handoff paths (direct open + Safari fallback)",
+        let hookCount = ota.components(separatedBy: "BruSelfInstallCountdown.shared.armIfSelf(bundleID: bundleID)").count - 1
+        check("§7c: installer arms the watcher on both handoff paths (direct open + Safari fallback)",
               hookCount == 2)
         if let openRange = ota.range(of: "UIApplication.shared.open(installURL)"),
-           let hookRange = ota.range(of: "BruSelfInstallCountdown.shared.beginIfSelf(bundleID: bundleID)") {
-            check("§7c: the countdown starts AFTER the itms-services open (handoff first, suspend later)",
+           let hookRange = ota.range(of: "BruSelfInstallCountdown.shared.armIfSelf(bundleID: bundleID)") {
+            check("§7c: the watcher is armed AFTER the itms-services open (handoff first, countdown later)",
                   openRange.lowerBound < hookRange.lowerBound)
         } else {
-            check("§7c: the countdown starts AFTER the itms-services open (handoff first, suspend later)", false)
+            check("§7c: the watcher is armed AFTER the itms-services open (handoff first, countdown later)", false)
         }
-        check("§7c: no other install path starts a countdown (only beginIfSelf, bundle-ID gated)",
-              !ota.contains("suspendApp()") && !ota.contains("NSSelectorFromString"))
+        check("§7c: no install path starts a countdown directly (no beginIfSelf, no begin(), no suspend here)",
+              !ota.contains("beginIfSelf") && !ota.contains(".begin()")
+                && !ota.contains("suspendApp()") && !ota.contains("NSSelectorFromString"))
     } else {
         check("Signing/BrewDirectOTAInstall.swift readable", false)
     }
@@ -383,28 +589,97 @@ if let sourcesDir, let repoRoot {
         check("Settings/SettingsView.swift readable", false)
     }
 
-    // §7f. Version bump in all three places (1.3.0 build 25).
+    // §7f. Version bump in all three places (1.3.1 build 29).
     if let toml = readRoot("ipeddle.toml") {
-        check("§7f: ipeddle.toml version 1.3.0", toml.contains("version = \"1.3.0\""))
-        check("§7f: ipeddle.toml build 25", toml.contains("build = \"25\""))
+        check("§7f: ipeddle.toml version 1.3.1", toml.contains("version = \"1.3.1\""))
+        check("§7f: ipeddle.toml build 35", toml.contains("build = \"29\""))
     } else {
         check("ipeddle.toml readable", false)
     }
     if let plist = readRoot("Info.plist") {
-        check("§7f: Info.plist CFBundleShortVersionString 1.3.0",
-              plist.contains("<string>1.3.0</string>"))
-        check("§7f: Info.plist CFBundleVersion 25",
-              plist.contains("<string>25</string>"))
+        check("§7f: Info.plist CFBundleShortVersionString 1.3.1",
+              plist.contains("<string>1.3.1</string>"))
+        check("§7f: Info.plist CFBundleVersion 29",
+              plist.contains("<string>29</string>"))
     } else {
         check("Info.plist readable", false)
     }
     if let models = read("BrewModels.swift") {
-        check("§7f: BrewModels version 1.3.0",
-              models.contains("static let version = \"1.3.0\""))
-        check("§7f: BrewModels build 25",
-              models.contains("static let build = \"25\""))
+        check("§7f: BrewModels version 1.3.1",
+              models.contains("static let version = \"1.3.1\""))
+        check("§7f: BrewModels build 29",
+              models.contains("static let build = \"29\""))
     } else {
         check("BrewModels.swift readable", false)
+    }
+
+    // §7h. Installd-fetch wiring (build 29): the OTA server's
+    // /app.ipa fetch is the countdown's second Install signal.
+    // installd fetches the manifest BEFORE the system prompt and
+    // the .ipa ONLY after the user taps Install, so the hook
+    // must fire on the .ipa route and on no other route — and
+    // the installer must set it when the server starts, for
+    // every install (the watcher gates on the armed self bundle
+    // ID, so other apps' installs are no-ops).
+    if let server = read("Signing/BrewOTAServer.swift") {
+        check("§7h: server has the install-fetch hook",
+              server.contains("var onIPAFetch: (() -> Void)?"))
+        check("§7h: hook fires on the /app.ipa route (installd downloading the .ipa)",
+              server.contains("case \"/app.ipa\":"))
+        if let ipaRange = server.range(of: "case \"/app.ipa\":"),
+           let manifestRange = server.range(of: "case \"/manifest.plist\":") {
+            let ipaEnd = server.index(ipaRange.lowerBound, offsetBy: 400, limitedBy: server.endIndex) ?? server.endIndex
+            let ipaBlock = String(server[ipaRange.lowerBound..<ipaEnd])
+            check("§7h: the .ipa handler calls the hook",
+                  ipaBlock.contains("self.onIPAFetch?()"))
+            let manifestEnd = server.index(manifestRange.lowerBound, offsetBy: 400, limitedBy: server.endIndex) ?? server.endIndex
+            let manifestBlock = String(server[manifestRange.lowerBound..<manifestEnd])
+            check("§7h: the manifest handler does NOT call the hook (manifest is fetched before the prompt)",
+                  !manifestBlock.contains("onIPAFetch"))
+        } else {
+            check("§7h: /app.ipa + /manifest.plist routes found", false)
+        }
+        check("§7h: the hook fires on the main queue (countdown presents UI)",
+              server.contains("DispatchQueue.main.async {\n                self.ipaServed = true"))
+    } else {
+        check("Signing/BrewOTAServer.swift readable", false)
+    }
+    if let installer = read("Signing/BrewDirectOTAInstall.swift") {
+        check("§7h: installer sets the fetch hook when the server starts",
+              installer.contains("otaServer.onIPAFetch = { BruSelfInstallCountdown.shared.noteInstallFetch() }"))
+        if let startRange = installer.range(of: "try otaServer.start("),
+           let hookRange = installer.range(of: "otaServer.onIPAFetch = ") {
+            check("§7h: the hook is set right after the server starts (before the manifest resolves)",
+                  startRange.lowerBound < hookRange.lowerBound)
+        } else {
+            check("§7h: server start + hook assignment found", false)
+        }
+        check("§7h: installer still arms the watcher on the handoff (both Install signals live)",
+              installer.contains("BruSelfInstallCountdown.shared.armIfSelf(bundleID: bundleID)"))
+    } else {
+        check("Signing/BrewDirectOTAInstall.swift readable", false)
+    }
+
+    // §7g. Lifecycle wiring (build 29): BrewStoreApp forwards
+    // every scene-phase change to the prompt watcher, so the
+    // countdown starts only after the prompt outcome is known.
+    // The launch update check (§7d) and the stale-source refresh
+    // are untouched by the same edit.
+    if let app = read("BrewStoreApp.swift") {
+        check("§7g: app forwards .active to the watcher (Cancel candidate)",
+              app.contains("BruSelfInstallCountdown.shared.noteBecameActive()"))
+        check("§7g: app forwards .inactive to the watcher (prompt shown)",
+              app.contains("BruSelfInstallCountdown.shared.notePromptShown()"))
+        check("§7g: app forwards .background to the watcher (Install path)",
+              app.contains("BruSelfInstallCountdown.shared.noteBackgrounded()"))
+        check("§7g: the phase switch handles all three phases",
+              app.contains("case .inactive:") && app.contains("case .background:"))
+        check("§7g: the stale-source refresh on .active is preserved",
+              app.contains("refreshStale()"))
+        check("§7g: the launch update check is preserved",
+              app.contains("await state.checkSelfUpdateOnLaunch()"))
+    } else {
+        check("BrewStoreApp.swift readable", false)
     }
 }
 

@@ -48,10 +48,21 @@ enum BruPaymentVerification: String, Codable, Equatable {
     /// The user said they paid after the external-URL / Patreon
     /// route. BrewStore cannot see whether a payment happened.
     case userConfirmed = "user-confirmed"
+    /// v1.3.1: Patreon itself confirmed an active pledge to the
+    /// app's creator at or above the monthly price (via the
+    /// logged-in user's Patreon API memberships). This IS a real
+    /// verification — Patreon's own API asserted the pledge — so
+    /// the UI may say "Verified". The download URL is still
+    /// public in the source, so this verifies the payment; it
+    /// is not DRM. Patreon login is mandatory for Patreon apps:
+    /// this is the ONLY way a Patreon app unlocks.
+    case patreonVerified = "patreon-verified"
 
     /// UI copy for this state. Never contains the word
     /// "verified" except for the processor route, where the
-    /// processor itself confirmed the payment.
+    /// processor itself confirmed the payment — and the Patreon
+    /// route (v1.3.1), where Patreon's own API confirmed the
+    /// pledge.
     var displayText: String {
         switch self {
         case .processorConfirmed:
@@ -60,6 +71,8 @@ enum BruPaymentVerification: String, Codable, Equatable {
             return "Confirmed by the developer's page."
         case .userConfirmed:
             return "Unlocked on your confirmation — BrewStore couldn't verify this payment."
+        case .patreonVerified:
+            return "Verified with Patreon."
         }
     }
 }

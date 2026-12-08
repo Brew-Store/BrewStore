@@ -30,7 +30,7 @@
 //        sheet.
 //   §2 — the empty-state button is untouched (same HStack, red
 //        plus, bordered style).
-//   §3 — the version bump (1.3.0 build 25) is in all three places.
+//   §3 — the version bump (1.3.1 build 29) is in all three places.
 // Whether the text actually renders next to the "+" on a real
 // iPhone is only verifiable on device — see the queue file's
 // on-device steps.
@@ -138,24 +138,24 @@ if let sourcesDir {
         return try? String(contentsOfFile: path, encoding: .utf8)
     }
     if let toml = readRoot("ipeddle.toml") {
-        check("ipeddle.toml: version 1.3.0", toml.contains("version = \"1.3.0\""))
-        check("ipeddle.toml: build 25", toml.contains("build = \"25\""))
+        check("ipeddle.toml: version 1.3.1", toml.contains("version = \"1.3.1\""))
+        check("ipeddle.toml: build 29", toml.contains("build = \"29\""))
     } else {
         check("ipeddle.toml readable", false)
     }
     if let plist = readRoot("Info.plist") {
-        check("Info.plist: CFBundleShortVersionString 1.3.0",
-              plist.contains("<string>1.3.0</string>"))
-        check("Info.plist: CFBundleVersion 25",
-              plist.contains("<string>25</string>"))
+        check("Info.plist: CFBundleShortVersionString 1.3.1",
+              plist.contains("<string>1.3.1</string>"))
+        check("Info.plist: CFBundleVersion 29",
+              plist.contains("<string>29</string>"))
     } else {
         check("Info.plist readable", false)
     }
     if let models = read("BrewModels.swift") {
-        check("BrewModels: version 1.3.0",
-              models.contains("static let version = \"1.3.0\""))
-        check("BrewModels: build 25",
-              models.contains("static let build = \"25\""))
+        check("BrewModels: version 1.3.1",
+              models.contains("static let version = \"1.3.1\""))
+        check("BrewModels: build 29",
+              models.contains("static let build = \"29\""))
     } else {
         check("BrewModels.swift readable", false)
     }

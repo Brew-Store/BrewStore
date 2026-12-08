@@ -74,6 +74,19 @@ final class BruOTAServer: ObservableObject {
     /// True while the public manifest URL is being resolved.
     @Published private(set) var manifestResolving = false
 
+    /// v1.3.1 build 29: called (on the main queue) when installd
+    /// fetches /app.ipa — the definitive Install signal for the
+    /// self-install countdown (see BruSelfInstallPromptWatch).
+    /// installd fetches the manifest BEFORE the system prompt
+    /// and the .ipa ONLY after the user taps Install, so this
+    /// hook never fires on a Cancel and never fires for the
+    /// manifest fetch. Set by BruDirectOTAInstaller when it
+    /// starts the server; the countdown watcher ignores the call
+    /// unless it is armed for a self-install, so the hook is
+    /// harmless for other apps' installs. Fires at most once
+    /// per fetch — each /app.ipa request is one install start.
+    var onIPAFetch: (() -> Void)?
+
     private var listenFD: Int32 = -1
     private var running = false
     private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
@@ -257,7 +270,13 @@ final class BruOTAServer: ObservableObject {
             """
             sendResponse(fd: fd, status: "200 OK", contentType: "text/html", body: Data(html.utf8))
         case "/app.ipa":
-            DispatchQueue.main.async { self.ipaServed = true }
+            DispatchQueue.main.async {
+                self.ipaServed = true
+                // v1.3.1 build 29: installd is downloading the
+                // .ipa, so the user tapped Install — tell the
+                // countdown watcher (it acts only when armed).
+                self.onIPAFetch?()
+            }
             sendFile(fd: fd, url: ipaURL)
         case "/":
             let html = """

@@ -18,6 +18,28 @@ enum BruSourceParser {
 
     // MARK: - Entry point
 
+    /// De-duplicate apps by row identity (`BruApp.id` =
+    /// `bundleID@version`): the first occurrence wins, order is
+    /// preserved. A source document that lists the same app twice
+    /// (common in large repos) would otherwise hand the views
+    /// two rows with one id — SwiftUI List / LazyVStack drop
+    /// duplicate-id rows, so apps vanish and only reappear when
+    /// scrolling re-materialises the cells (v1.3.1 build 28).
+    /// Applied once in `parse()`, so every consumer (source
+    /// detail, Today via allApps) sees unique ids; duplicates
+    /// across DIFFERENT sources are deduped in
+    /// `BruSourceStore.allApps` the same way. Tweaks need no
+    /// equivalent: `BruTweak.id` is a fresh UUID per entry.
+    static func dedupedApps(_ apps: [BruApp]) -> [BruApp] {
+        var seen = Set<String>()
+        var out: [BruApp] = []
+        out.reserveCapacity(apps.count)
+        for app in apps where seen.insert(app.id).inserted {
+            out.append(app)
+        }
+        return out
+    }
+
     /// Parse one fetched source document into normalised apps/tweaks.
     /// Never throws: unparseable input yields `.unknown` with empty lists.
     static func parse(data: Data, sourceURL: URL?, sourceID: String, sourceName: String)
@@ -29,33 +51,36 @@ enum BruSourceParser {
             return (format, sourceName, sourceID, nil, [], [])
         }
 
+        let result: (format: BruSourceFormat, name: String, identifier: String,
+                     iconURL: URL?, apps: [BruApp], tweaks: [BruTweak])
         // BrewStore native.
         if let root = json as? [String: Any], root["bruStoreVersion"] != nil {
-            return parseBrewStore(root: root, sourceURL: sourceURL,
-                                 sourceID: sourceID, sourceName: sourceName)
-        }
-        // Scarlet.
-        if let root = json as? [String: Any],
-           root["META"] is [String: Any], root["Tweaked"] is [[String: Any]] {
-            return parseScarlet(root: root, sourceURL: sourceURL,
-                                sourceID: sourceID, sourceName: sourceName)
-        }
-        // AltStore / Feather / ESign / MapleSign / KravaSign object form.
-        if let root = json as? [String: Any], let rawApps = root["apps"] as? [[String: Any]] {
-            return parseAltStoreFamily(root: root, rawApps: rawApps, format: format,
-                                       sourceURL: sourceURL, sourceID: sourceID,
-                                       sourceName: sourceName)
-        }
-        // ESign family top-level array form.
-        if let rawApps = json as? [[String: Any]] {
+            result = parseBrewStore(root: root, sourceURL: sourceURL,
+                                    sourceID: sourceID, sourceName: sourceName)
+        } else if let root = json as? [String: Any],
+                  root["META"] is [String: Any], root["Tweaked"] is [[String: Any]] {
+            // Scarlet.
+            result = parseScarlet(root: root, sourceURL: sourceURL,
+                                  sourceID: sourceID, sourceName: sourceName)
+        } else if let root = json as? [String: Any], let rawApps = root["apps"] as? [[String: Any]] {
+            // AltStore / Feather / ESign / MapleSign / KravaSign object form.
+            result = parseAltStoreFamily(root: root, rawApps: rawApps, format: format,
+                                         sourceURL: sourceURL, sourceID: sourceID,
+                                         sourceName: sourceName)
+        } else if let rawApps = json as? [[String: Any]] {
+            // ESign family top-level array form.
             var apps: [BruApp] = []
             for raw in rawApps {
                 apps.append(buildApp(dict: raw, sourceURL: sourceURL,
                                      sourceID: sourceID, sourceName: sourceName))
             }
-            return (format, sourceName, sourceID, nil, apps, [])
+            result = (format, sourceName, sourceID, nil, apps, [])
+        } else {
+            result = (format, sourceName, sourceID, nil, [], [])
         }
-        return (format, sourceName, sourceID, nil, [], [])
+        // v1.3.1 build 28: one row id per app (see dedupedApps).
+        return (result.format, result.name, result.identifier, result.iconURL,
+                dedupedApps(result.apps), result.tweaks)
     }
 
     /// JSON sniffing only, no network. Labels the AltStore-family format
@@ -244,8 +269,11 @@ enum BruSourceParser {
         // AltStore `patreon` object: { pledge (number), currency,
         // benefit, tiers }. A pledge is a MONTHLY price (rendered
         // with "/mo"); an object with no pledge is still a paid
-        // app (button "Pay", no amount). `benefit`/`tiers` are
-        // membership conditions, not prices, and are not stored.
+        // app (button "Pay", no amount). `benefit` is a display
+        // string and is not stored. `tiers` IS stored (v1.3.1):
+        // when the app lists tiers, a Patreon pledge only
+        // qualifies when the user is entitled to one of them.
+        var patreonTiers: [String] = []
         if let patreon = dict["patreon"] as? [String: Any] {
             if let pledge = priceValue(from: patreon, keys: ["pledge"]) {
                 price = pledge
@@ -253,6 +281,7 @@ enum BruSourceParser {
             if let patreonCurrency = stringField(patreon, keys: ["currency"]) {
                 currency = patreonCurrency
             }
+            patreonTiers = stringArray(patreon["tiers"])
             paymentType = .patreon
         }
         if paymentType == .patreon {
@@ -362,6 +391,7 @@ enum BruSourceParser {
             paymentType: paymentType,
             paymentURL: paymentURL,
             patreonURL: patreonURL,
+            patreonTiers: patreonTiers,
             paymentVerificationURL: paymentVerificationURL
         )
     }
@@ -567,6 +597,21 @@ enum BruSourceParser {
             }
         }
         return nil
+    }
+
+    /// Every non-empty string in an array value (the "tiers"
+    /// array form, v1.3.1). A single string value counts as a
+    /// one-element array. Anything else yields [].
+    static func stringArray(_ value: Any?) -> [String] {
+        if let text = value as? String, !text.trimmingCharacters(in: .whitespaces).isEmpty {
+            return [text]
+        }
+        guard let items = value as? [Any] else { return [] }
+        return items.compactMap { item in
+            guard let text = item as? String,
+                  !text.trimmingCharacters(in: .whitespaces).isEmpty else { return nil }
+            return text
+        }
     }
 
     static func intField(_ dict: [String: Any], key: String) -> Int64? {

@@ -1,6 +1,6 @@
 // BruOrientationHostTest.swift
 //
-// BrewStore v1.3.0 host test — orientation lock (Devon,
+// BrewStore v1.3.1 host test — orientation lock (Devon,
 // 2026-12-06 20:05 CST): iPhone is locked to PORTRAIT only;
 // iPad can enter portrait + landscape left + landscape right
 // (no upside-down anywhere).
@@ -13,7 +13,8 @@
 // that is the artifact that ships.
 //
 // ORDERING (read this before running the suite): §2 needs the
-// delivered IPA at ~/workspace/your_files/BrewStore-<version>.ipa
+// delivered IPA at ~/workspace/your_files/BrewStore-<version>-build<build>.ipa
+// (v1.3.1+; earlier versions used BrewStore-<version>.ipa)
 // (or $BRU_IPA), so run this test AFTER the ipeddle build +
 // Info-ZIP repackage step, not before. If the IPA is missing the
 // test FAILS LOUDLY and says so — that is deliberate, not a bug:
@@ -83,6 +84,7 @@ for root in candidateRoots {
 check("repo root found (set $BRU_REPO or run from host-tests/)", repoRoot != nil)
 
 var version = ""
+var sourceBuild = ""
 if let repoRoot {
     let sourcePlistPath = (repoRoot as NSString).appendingPathComponent("Info.plist")
     if let data = try? Data(contentsOf: URL(fileURLWithPath: sourcePlistPath)),
@@ -90,9 +92,10 @@ if let repoRoot {
         // §1. The source plist — the input ipeddle ships as-is.
         checkOrientations("source Info.plist", plist)
         version = plist["CFBundleShortVersionString"] as? String ?? ""
-        check("source Info.plist: version is 1.3.0", version == "1.3.0")
-        check("source Info.plist: build is 25",
-              (plist["CFBundleVersion"] as? String) == "25")
+        sourceBuild = plist["CFBundleVersion"] as? String ?? ""
+        check("source Info.plist: version is 1.3.1", version == "1.3.1")
+        check("source Info.plist: build is 29",
+              sourceBuild == "29")
     } else {
         check("source Info.plist parses", false)
     }
@@ -113,8 +116,19 @@ if let repoRoot {
         absRepoRoot = (fm.currentDirectoryPath as NSString)
             .appendingPathComponent(repoRoot).standardizingPath
     }
-    let defaultIPA = ((absRepoRoot as NSString).deletingLastPathComponent as NSString)
-        .appendingPathComponent("your_files/BrewStore-v\(version).ipa")
+    // v1.3.1 builds ship as BrewStore-v<version>-build<build>.ipa;
+    // earlier versions shipped as BrewStore-v<version>.ipa.
+    // Prefer the build-suffixed file when it exists, so §2 reads
+    // the artifact that actually ships (reading the plain name
+    // here silently checked the stale build-26 file in v1.3.1
+    // build 28). $BRU_IPA still overrides both.
+    let yourFiles = ((absRepoRoot as NSString).deletingLastPathComponent as NSString)
+        .appendingPathComponent("your_files")
+    let suffixedIPA = (yourFiles as NSString)
+        .appendingPathComponent("BrewStore-v\(version)-build\(sourceBuild).ipa")
+    let plainIPA = (yourFiles as NSString)
+        .appendingPathComponent("BrewStore-v\(version).ipa")
+    let defaultIPA = fm.fileExists(atPath: suffixedIPA) ? suffixedIPA : plainIPA
     let ipaPath = envIPA ?? defaultIPA
     if !fm.fileExists(atPath: ipaPath) {
         check("delivered IPA exists at \(ipaPath) — build with ipeddle + repackage FIRST, then run the suite (see the test header)", false)
@@ -136,10 +150,10 @@ if let repoRoot {
         check("delivered IPA: Info.plist extracted (non-empty)", !plistData.isEmpty)
         if let plist = parsePlistData(plistData) {
             checkOrientations("delivered IPA Info.plist", plist)
-            check("delivered IPA: version is 1.3.0",
-                  (plist["CFBundleShortVersionString"] as? String) == "1.3.0")
-            check("delivered IPA: build is 25",
-                  (plist["CFBundleVersion"] as? String) == "25")
+            check("delivered IPA: version is 1.3.1",
+                  (plist["CFBundleShortVersionString"] as? String) == "1.3.1")
+            check("delivered IPA: build matches source",
+                  (plist["CFBundleVersion"] as? String) == sourceBuild)
             check("delivered IPA: bundle ID is com.speakthepeak.brewstore",
                   (plist["CFBundleIdentifier"] as? String) == "com.speakthepeak.brewstore")
         } else {

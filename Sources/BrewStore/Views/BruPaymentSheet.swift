@@ -11,13 +11,15 @@
 // user's word for it. The code is never stored and is discarded
 // after the check, success or failure.
 //
-// HONESTY (do not weaken this copy): for the external-URL and
-// Patreon routes BrewStore cannot see whether a payment happened.
-// The sheet says so in plain words and never shows a "verified"
-// state for those routes. Only the in-app route's processor
-// success redirect counts as processor-confirmed. The Pay gate is
-// voluntary, not DRM — the IPA downloadURL is public in the
-// source JSON.
+// HONESTY (do not weaken this copy): for the external-URL route
+// BrewStore cannot see whether a payment happened. The sheet says
+// so in plain words and never shows a "verified" state for that
+// route. Only the in-app route's processor success redirect
+// counts as processor-confirmed — and, since v1.3.1, a Patreon
+// pledge confirmed by Patreon's own API counts as
+// Patreon-verified. Patreon login is mandatory for Patreon apps:
+// the trust fallback is gone for them. The Pay gate is voluntary,
+// not DRM — the IPA downloadURL is public in the source JSON.
 //
 // SECURITY: no card data ever touches this code. The in-app route
 // loads the processor's own hosted checkout page in a WKWebView;
@@ -106,6 +108,11 @@ struct BruPaymentSheet: View {
     @EnvironmentObject private var state: BrewStoreState
     @Environment(\.dismiss) private var dismiss
 
+    /// v1.3.1: Patreon login state (shared singleton — Settings
+    /// observes the same instance). Patreon apps are gated on
+    /// this, never on trust.
+    @ObservedObject private var patreon = BruPatreonAuth.shared
+
     let app: BruApp
     let onPaid: () -> Void
     let onCancel: () -> Void
@@ -119,6 +126,12 @@ struct BruPaymentSheet: View {
     @State private var session = BruPaymentSession()
     @State private var verificationMessage: String?
     @State private var isCheckingVerification = false
+
+    /// v1.3.1: the Patreon pledge check for this sheet. nil
+    /// until the first check runs; the sheet re-checks against
+    /// the API every time it opens (never trusts the cache).
+    @State private var patreonGate: BruPatreonGate?
+    @State private var patreonChecking = false
 
     /// v1.0.10: unlock-code entry for the browser payment route.
     /// The code itself lives only in `codeSession` while a check
@@ -159,7 +172,7 @@ struct BruPaymentSheet: View {
         case .inApp:
             return "You'll pay on the payment processor's checkout page, inside BrewStore. Your card details go only to the processor — BrewStore never sees them."
         case .patreon:
-            return "This is a monthly pledge. You'll join on Patreon, outside BrewStore. BrewStore cannot verify Patreon membership."
+            return "This is a monthly pledge. You'll join on Patreon, outside BrewStore. BrewStore checks your pledge with Patreon after you log in — login is required, and the app unlocks only for an active pledge to this creator."
         case .url, nil:
             return "You'll pay on the developer's checkout page, outside BrewStore."
         }
@@ -191,6 +204,17 @@ struct BruPaymentSheet: View {
                 }
             }
             .onDisappear { wipe() }
+            // v1.3.1 build 28: the Patreon check has ONE trigger,
+            // here on the sheet root. The old .task modifiers lived
+            // on patreonContent branches that disappear when the
+            // check starts (patreonChecking flips), so SwiftUI
+            // cancelled the check mid-flight and every first
+            // attempt surfaced a bogus "couldn't reach Patreon"
+            // error — while the "Try again" button's plain Task
+            // (tied to no view) always succeeded. The root task
+            // fires once on appear (app.id never changes) and is
+            // never cancelled by its own state change.
+            .task(id: app.id) { await checkPatreonPledge() }
         }
     }
 
@@ -224,6 +248,13 @@ struct BruPaymentSheet: View {
     }
 
     private var honestyNoteText: String {
+        // v1.3.1: Patreon apps are verified by Patreon's own
+        // API — the old "BrewStore can't see whether a payment
+        // happened" line is no longer true for them, and the
+        // trust flow it described is gone for Patreon apps.
+        if app.paymentType == .patreon {
+            return "Patreon login is required for Patreon apps. BrewStore checks your pledge with Patreon — it never takes your word for it. The download link is still public in the source, so this verifies the payment; it isn't copy protection."
+        }
         if app.paymentVerificationURL != nil {
             return "This app checks a one-time unlock code with the developer's server. BrewStore never stores the code. The download link is still public in the source, so the code stops casual bypasses — it isn't copy protection."
         }
@@ -244,7 +275,12 @@ struct BruPaymentSheet: View {
 
     @ViewBuilder
     private var introContent: some View {
-        if app.paymentType == .inApp, let url = checkoutURL {
+        // v1.3.1: Patreon apps NEVER reach the branches below —
+        // no checkout link to open, no trust confirmation. The
+        // only way in is a verified pledge (see patreonContent).
+        if app.paymentType == .patreon {
+            patreonContent
+        } else if app.paymentType == .inApp, let url = checkoutURL {
             BruCheckoutWebView(url: url, onResult: handleCheckoutResult)
                 .frame(height: 420)
                 .cornerRadius(12)
@@ -284,7 +320,141 @@ struct BruPaymentSheet: View {
         }
     }
 
-    // MARK: - Confirmation (external / Patreon / fallback)
+    // MARK: - Patreon (v1.3.1)
+
+    /// The Patreon-only flow. Login is mandatory: there is no
+    /// "I paid — download" trust button anywhere in this
+    /// branch, and the generic confirmationContent below is
+    /// never reached for a Patreon app. The pledge is re-checked
+    /// against Patreon's API every time this sheet opens.
+    @ViewBuilder
+    private var patreonContent: some View {
+        if let gate = patreonGate {
+            switch gate {
+            case .needsLogin:
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Log in with Patreon to continue.")
+                        .font(.headline)
+                    Text(patreon.hasCredentials
+                         ? "This app unlocks only for an active Patreon pledge — log in so BrewStore can check yours."
+                         : "Add your Patreon Client ID and Client Secret in Settings → Patreon first, then log in.")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    Button("Log in with Patreon") {
+                        wipe()
+                        dismiss()
+                        state.goToPatreonSettings = true
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(BrewStore.orange)
+                    .frame(maxWidth: .infinity)
+                    Button("Not now") { cancel() }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+                }
+            case .needsPledge:
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(patreon.lastPledgeCheckFailed
+                         ? "Couldn't reach Patreon."
+                         : "No active pledge found.")
+                        .font(.headline)
+                    Text(patreon.lastPledgeCheckFailed
+                         ? "BrewStore couldn't check your pledge — check your connection and try again."
+                         : "This app needs an active pledge of \(app.priceText ?? "the listed amount") a month to \(patreonCreatorText). Your Patreon account has no pledge that qualifies.")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    if patreon.lastPledgeCheckFailed {
+                        Button("Try again") {
+                            Task { await checkPatreonPledge() }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(BrewStore.orange)
+                        .frame(maxWidth: .infinity)
+                    } else if let url = app.patreonURL {
+                        Button("Become a patron") {
+                            UIApplication.shared.open(url)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(BrewStore.orange)
+                        .frame(maxWidth: .infinity)
+                        Button("Check again") {
+                            Task { await checkPatreonPledge() }
+                        }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+                    }
+                    Button("Not now") { cancel() }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+                }
+            case .verified(let membership):
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Verified pledge")
+                        .font(.headline)
+                    Text("Patreon confirmed your active pledge to \(patreonCreatorText).")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                    if membership.entitledAmountCents > 0 {
+                        Text("Pledge: $\(String(format: "%.2f", Double(membership.entitledAmountCents) / 100))/mo")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                    Button("Download") {
+                        completePurchase(verification: .patreonVerified, receiptReference: nil)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(BrewStore.orange)
+                    .frame(maxWidth: .infinity)
+                    Button("Not now") { cancel() }
+                        .buttonStyle(.bordered)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+        } else {
+            // No result yet: the check is running, or about to —
+            // the root .task fires on appear. No .task here: a
+            // task on this branch would cancel itself the moment
+            // the check flips patreonChecking (v1.3.1 build 28).
+            HStack {
+                ProgressView()
+                Text("Checking your Patreon pledge…")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+
+    /// Re-check the pledge against Patreon's API (fresh fetch,
+    /// never the session cache). Sets patreonGate; a network
+    /// failure lands in .needsPledge with
+    /// lastPledgeCheckFailed set, so the sheet offers a retry
+    /// instead of unlocking on a failed check. Triggered once by
+    /// the root .task (sheet appear) and by the Try again /
+    /// Check again buttons; the guard keeps two triggers from
+    /// running the check twice at once.
+    private func checkPatreonPledge() async {
+        guard !patreonChecking else { return }
+        patreonChecking = true
+        defer { patreonChecking = false }
+        patreonGate = await patreon.verifyPledge(for: app)
+    }
+
+    /// "patreon.com/creator" for messages, or "this creator"
+    /// when the source gave no creator URL.
+    private var patreonCreatorText: String {
+        guard let url = app.patreonURL,
+              let host = url.host, !host.isEmpty else {
+            return "this creator"
+        }
+        let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return path.isEmpty ? host : "\(host)/\(path)"
+    }
+
+    // MARK: - Confirmation (external-URL / in-app fallback)
+
+    /// v1.3.1: Patreon apps NEVER reach this section — their
+    /// only path is the verified pledge in patreonContent above.
+    /// The trust flow below is for the external-URL route only.
 
     @ViewBuilder
     private var confirmationContent: some View {

@@ -88,6 +88,7 @@ struct BruApp: Codable, Identifiable, Equatable, Hashable {
     var paymentType: BruPaymentType?
     var paymentURL: URL?
     var patreonURL: URL?
+    var patreonTiers: [String]
     var paymentVerificationURL: URL?
 
     init(id: String? = nil, name: String, bundleID: String, developerName: String = "",
@@ -97,7 +98,8 @@ struct BruApp: Codable, Identifiable, Equatable, Hashable {
          subtitle: String = "", category: String = "", size: Int64? = nil,
          minimumOSVersion: String = "", sourceID: String = "", sourceName: String = "",
          price: Double? = nil, currency: String? = nil, paymentType: BruPaymentType? = nil,
-         paymentURL: URL? = nil, patreonURL: URL? = nil, paymentVerificationURL: URL? = nil) {
+         paymentURL: URL? = nil, patreonURL: URL? = nil, patreonTiers: [String] = [],
+         paymentVerificationURL: URL? = nil) {
         self.id = id ?? "\(bundleID)@\(version)"
         self.name = name
         self.bundleID = bundleID
@@ -120,6 +122,7 @@ struct BruApp: Codable, Identifiable, Equatable, Hashable {
         self.paymentType = paymentType
         self.paymentURL = paymentURL
         self.patreonURL = patreonURL
+        self.patreonTiers = patreonTiers
         self.paymentVerificationURL = paymentVerificationURL
     }
 
@@ -170,6 +173,7 @@ extension BruApp {
         paymentType = (try? c.decodeIfPresent(BruPaymentType.self, forKey: .paymentType)) ?? nil
         paymentURL = try c.decodeIfPresent(URL.self, forKey: .paymentURL)
         patreonURL = try c.decodeIfPresent(URL.self, forKey: .patreonURL)
+        patreonTiers = try c.decodeIfPresent([String].self, forKey: .patreonTiers) ?? []
         paymentVerificationURL = try c.decodeIfPresent(URL.self, forKey: .paymentVerificationURL)
     }
 }

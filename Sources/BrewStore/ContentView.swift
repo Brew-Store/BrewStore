@@ -50,6 +50,15 @@ struct ContentView: View {
                 .tag(4)
         }
         .tint(BrewStore.orange)
+        // v1.3.1: the payment sheet asked to jump to Settings →
+        // Patreon (Patreon login is mandatory for Patreon apps).
+        // Same jump pattern as the "Update Found" popup above.
+        .onChange(of: state.goToPatreonSettings) { _, goTo in
+            if goTo {
+                selectedTab = 4
+                state.goToPatreonSettings = false
+            }
+        }
         // v1.3.0: the launch update popup — title + subtitle are
         // Devon's exact words. "Go to Settings" jumps to the
         // Settings tab (where the Update BrewStore button lives);

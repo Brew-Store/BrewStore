@@ -1,5 +1,76 @@
 # BruStore v1.0.2 — build notes (coordinator, 2026-12-05/06)
 
+## v1.3.1 build 29 — Patreon login + countdown fix (reconstructed source, 2026-12-08)
+
+- Version 1.3.1 build 29 in all three places (`ipedle.toml` —
+  double d —, `Info.plist`, `BrewModels.swift`). The v1.1.4 toolbar
+  test, the self-update test §7f and the orientation test all
+  hard-pin the build number — updated 28 -> 29 in all three.
+- **Reconstruction.** This tree is NOT a continuation of the
+  v1.3.2 working tree. The public repo held only the v1.3.0 commit
+  (2a69cbb) and the working tree had moved on to v1.3.2
+  build-35-partial, so the exact v1.3.1 source existed nowhere
+  clean. This tree was rebuilt from the v1.3.0 commit plus ONLY
+  the v1.3.1 changes, extracted from the dirty tree (read-only)
+  and verified hunk by hunk:
+  - Included: Patreon login in Settings (mandatory for Patreon
+    payments, no trust fallback) — new `BruPatreon.swift` +
+    `BruPatreonAuth.swift` (clean copies), `BruApp.patreonTiers`,
+    Patreon-verified purchase state, Settings Patreon section,
+    payment-sheet Patreon check (incl. the build-28 single-root
+    `.task` fix and `BruPatreonRefreshCoalescer` actor), HTTPS
+    callback redirect
+    `https://brew-store.github.io/patreon-callback.html`, tutorial
+    URL
+    `https://www.patreon.com/portal/registration/register-clients`,
+    no shipped client secret; duplicate-app dedup
+    (`BruSourceParser.dedupedApps`, `BruSourceStore.allApps`,
+    load-time in-memory dedup); Patreon + identity host tests.
+  - Deliberately left out (v1.3.2 line, stays unpublished):
+    file management, navigation rework, ZipLimits/streaming
+    extract, plist/text editors, media viewers, build-35 partial
+    files, and the v1.3.2 C targets (CBZip2/CLZMA/CUnrar).
+  - The dirty v1.3.2 tree (`~/workspace/brustore/`) was NOT
+    touched by this reconstruction and is preserved as-is.
+- **Countdown fix (the build-34 watcher + the build-36
+  installd-fetch signal, ported onto v1.3.1).** Triggering a
+  self-install arms the pure `BruSelfInstallPromptWatch` and does
+  NOT start the countdown. Two Install signals, either one
+  starts the countdown/suspend path:
+  - Lifecycle: the app backgrounded after the prompt (build 34).
+  - installd fetch (build 36, NEW): installd only fetches the
+    `.ipa` from BrewStore's own embedded OTA server AFTER the
+    user taps Install (the manifest is fetched before the
+    prompt), so a fetch observed while armed IS Install —
+    even when tapping Install leaves the app in the foreground
+    and the lifecycle alone would have concluded Cancel. The
+    server fires `onIPAFetch` from its `/app.ipa` handler only
+    (never from `/manifest.plist`); `BruDirectOTAInstaller`
+    sets the hook when the server starts; the watcher ignores
+    it unless armed for BrewStore's own bundle ID. A fetch
+    during the 1.5 s Cancel grace window wins over Cancel,
+    exactly like backgrounding.
+  - Cancel (prompt dismissed, app active again, never
+    backgrounded, no fetch, grace delay elapsed) starts no
+    countdown and suspends nothing. The countdown itself is
+    unchanged: title "3" → "2" → "1", one second each,
+    subtitle exactly "app will close in 3 seconds", suspend via
+    the standard `perform(suspend)` trick, only for
+    `com.speakthepeak.brewstore`, never for another app. No
+    "did you tap Install?" prompt was added.
+- **Publish note.** This build REPLACES the build-28 asset on
+  the v1.3.1 GitHub release (same tag, same asset name
+  `BrewStore-v1.3.1.ipa`); BrewStore-Source's size/versionDate
+  were updated for it. A phone already on 1.3.2 will not be
+  offered 1.3.1 by self-update (lower version) — install the
+  new 1.3.1 IPA manually.
+- Honest limits (host-proven only, NOT verified on a real
+  iPhone): the countdown's Install signal is the installd
+  fetch — only Devon can confirm on device that tapping
+  Install shows the countdown and tapping Cancel shows
+  nothing. The SwiftUI/UIKit halves are source proof + logic
+  tests (they don't compile on the Linux host).
+
 ## v1.3.0 — self-update + countdown + launch update check (2026-12-06)
 
 - Version 1.3.0 build 25 in all three places (`ipedle.toml` —

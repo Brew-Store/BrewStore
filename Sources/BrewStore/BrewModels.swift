@@ -17,8 +17,8 @@ import SwiftUI
 enum BrewStore {
     static let appName = "BrewStore"
     static let bundleID = "com.speakthepeak.brewstore"
-    static let version = "1.3.0"
-    static let build = "25"
+    static let version = "1.3.1"
+    static let build = "29"
     /// Orange-Red palette.
     static let red = Color(red: 1.0, green: 0.23, blue: 0.19)      // #FF3B30
     static let orange = Color(red: 1.0, green: 0.42, blue: 0.0)    // #FF6A00
@@ -233,6 +233,12 @@ struct BruApp: Codable, Identifiable, Equatable, Hashable {
     var paymentType: BruPaymentType?
     var paymentURL: URL?
     var patreonURL: URL?
+    /// Tier names the developer lists for this Patreon app
+    /// (from the source `patreon` object's `tiers` array, v1.3.1).
+    /// Empty means "any active pledge to this creator qualifies"
+    /// — the amount check alone decides. Only used for Patreon
+    /// apps; every other app keeps this empty.
+    var patreonTiers: [String]
     /// Optional developer endpoint the app can GET after checkout
     /// (see SOURCE-FORMAT.md). A 2xx JSON `{"paid": true}` means
     /// "the developer's page confirmed this purchase" — never
@@ -246,7 +252,8 @@ struct BruApp: Codable, Identifiable, Equatable, Hashable {
          subtitle: String = "", category: String = "", size: Int64? = nil,
          minimumOSVersion: String = "", sourceID: String = "", sourceName: String = "",
          price: Double? = nil, currency: String? = nil, paymentType: BruPaymentType? = nil,
-         paymentURL: URL? = nil, patreonURL: URL? = nil, paymentVerificationURL: URL? = nil) {
+         paymentURL: URL? = nil, patreonURL: URL? = nil, patreonTiers: [String] = [],
+         paymentVerificationURL: URL? = nil) {
         self.id = id ?? "\(bundleID)@\(version)"
         self.name = name
         self.bundleID = bundleID
@@ -269,6 +276,7 @@ struct BruApp: Codable, Identifiable, Equatable, Hashable {
         self.paymentType = paymentType
         self.paymentURL = paymentURL
         self.patreonURL = patreonURL
+        self.patreonTiers = patreonTiers
         self.paymentVerificationURL = paymentVerificationURL
     }
 
@@ -669,6 +677,7 @@ extension BruApp {
         paymentType = (try? c.decodeIfPresent(BruPaymentType.self, forKey: .paymentType)).flatMap { $0 }
         paymentURL = BruTolerantDecode.url(c, .paymentURL)
         patreonURL = BruTolerantDecode.url(c, .patreonURL)
+        patreonTiers = BruTolerantDecode.stringArray(c, .patreonTiers)
         paymentVerificationURL = BruTolerantDecode.url(c, .paymentVerificationURL)
     }
 }

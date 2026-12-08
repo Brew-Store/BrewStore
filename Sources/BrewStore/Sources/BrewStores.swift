@@ -587,7 +587,11 @@ final class BruSourceStore: ObservableObject {
     // MARK: Derived lists
 
     var allApps: [BruApp] {
-        sources.filter { $0.isEnabled }.flatMap { $0.apps }
+        // v1.3.1 build 28: the same app in two enabled sources
+        // (or twice in one) would otherwise reach Today with a
+        // duplicate row id and vanish on scroll — dedupe here,
+        // first source wins, order preserved.
+        BruSourceParser.dedupedApps(sources.filter { $0.isEnabled }.flatMap { $0.apps })
     }
 
     var allTweaks: [BruTweak] {
@@ -688,7 +692,9 @@ final class BruSourceStore: ObservableObject {
         }.value
         guard !parsed.apps.isEmpty || !parsed.tweaks.isEmpty else { return false }
         source.name = displayName
-        source.apps = parsed.apps
+        // v1.3.1 build 28: same duplicate-id dedupe as the JSON
+        // paths — a Packages file can list one package twice.
+        source.apps = BruSourceParser.dedupedApps(parsed.apps)
         source.tweaks = parsed.tweaks
         return true
     }
@@ -762,7 +768,15 @@ final class BruSourceStore: ObservableObject {
             }
             return entry.dict as Any
         }
-        sources = decoded
+        sources = decoded.map { source in
+            // v1.3.1 build 28: a file saved before the parse-time
+            // dedupe can still hold a duplicated app — clean it
+            // in memory only. The file itself is NOT rewritten
+            // here (v1.0.11: load() never rewrites the file).
+            var source = source
+            source.apps = BruSourceParser.dedupedApps(source.apps)
+            return source
+        }
         // v1.0.11: load() NEVER rewrites the file. v1.0.9 saved the
         // kept list whenever anything dropped — one bad record
         // rewrote sources.json to `[]` and destroyed the evidence.
@@ -1522,6 +1536,12 @@ final class BrewStoreState: ObservableObject {
     /// never auto-downloads.
     @Published var updateFound: BruSelfUpdateInfo?
 
+    /// v1.3.1: the payment sheet asked to jump to Settings →
+    /// Patreon (Patreon login is mandatory for Patreon apps).
+    /// ContentView observes this and switches to the Settings
+    /// tab, then resets it — same pattern as `updateFound`.
+    @Published var goToPatreonSettings = false
+
     /// v1.3.0: check the GitHub latest release once per launch.
     /// Silent on every failure (no network, no release yet) — the
     /// popup only appears when a newer version actually exists.
@@ -1620,6 +1640,24 @@ final class BrewStoreState: ObservableObject {
     /// .mobileprovision) return false so the Settings worker handles
     /// them. Returns true when the URL was claimed.
     func handleOpenURL(_ url: URL) -> Bool {
+        // v1.3.1: a Patreon login callback
+        // (brewstore://patreon-auth?code=...&state=...).
+        // Claimed FIRST — the brewstore:// scheme would
+        // otherwise fall through to the source branch below
+        // and return false. The auth store consumes the code
+        // only when its state matches the in-flight login, so
+        // a stale or foreign callback is ignored, never
+        // exchanged. (Apple-only: the auth store uses
+        // ASWebAuthenticationSession + Keychain, which never
+        // compile on the Linux host.)
+        if url.scheme?.lowercased() == "brewstore",
+           url.host?.lowercased() == "patreon-auth" {
+            #if canImport(AuthenticationServices)
+            return BruPatreonAuth.shared.handleCallback(url: url)
+            #else
+            return false
+            #endif
+        }
         // v1.0.10: a browser payment-result redirect carrying a
         // one-time unlock code. Claimed here so the payment sheet
         // can verify it; `status=cancelled` and code-less results

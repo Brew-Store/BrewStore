@@ -124,16 +124,19 @@ the app shows Get again and re-downloads without paying again.
 every app's `downloadURL` is printed in the public source JSON, so
 anyone can fetch the IPA directly. BrewStore is not enforcing payment;
 it gives the developer a way to ask for it and the user a way to pay.
-For the external-URL and Patreon routes BrewStore cannot see whether
+For the external-URL route BrewStore cannot see whether
 a payment happened — there is no developer server to ask, unless the
 source provides a `paymentVerificationURL` (see
 [Unlock codes (v1.0.10)](#unlock-codes-v1010)) — so the app
-never shows a "Payment verified" state for those routes. It records
+never shows a "Payment verified" state for that route. It records
 the user's own confirmation ("Unlocked on your confirmation — BrewStore
 couldn't verify this payment") or, when the source provides a
 `paymentVerificationURL` that confirms, "Confirmed by the developer's
 page". Only the in-app route's processor success redirect counts as
-confirmed by the payment processor.
+confirmed by the payment processor. Since v1.3.1 the Patreon route
+is different: Patreon login is mandatory and the pledge is verified
+against Patreon's own API — see [Patreon login (v1.3.1)](#patreon-login-v131)
+below — so a Patreon app DOES show a "Verified with Patreon" state.
 
 ### Priced app (one-time, external URL)
 
@@ -276,11 +279,46 @@ directly. BrewStore says this in the sheet itself.
 ```
 
 A Patreon price is a **monthly pledge**, always shown with `/mo`
-(e.g. `€3.00/mo`), never as a one-time price. Tap Pay → the creator /
-membership URL opens → the same user-confirmation flow as the external
-route. BrewStore cannot verify Patreon membership (that needs a
-Patreon OAuth client secret, which must never ship in a repo or a
-binary), so the purchase is recorded as user-confirmed only.
+(e.g. `€3.00/mo`), never as a one-time price.
+
+### Patreon login (v1.3.1)
+
+Since v1.3.1, Patreon payments REQUIRE login — there is no
+pay-on-trust option for Patreon apps. Tap Pay on a Patreon app:
+
+- **Not logged in** → the sheet offers "Log in with Patreon",
+  which jumps to Settings → Patreon. No download is possible
+  until login.
+- **Logged in, no qualifying pledge** → the sheet says so
+  plainly, names the creator and the required monthly amount,
+  and offers a "Become a patron" button to the creator's page.
+- **Logged in with a qualifying pledge** → the sheet shows
+  "Verified pledge" and the download unlocks. The purchase is
+  recorded as Patreon-verified ("Verified with Patreon").
+
+A pledge qualifies when Patreon's API says the logged-in user
+has an **active** pledge to the app's creator (`patreonURL`),
+for at least the monthly price — and, when the app's `patreon`
+object lists `tiers`, the user is entitled to at least one of
+those tiers (matched by tier name or tier id). A pledge to any
+other creator never counts. The check runs fresh against
+Patreon's API every time the payment sheet opens.
+
+**How login works.** Settings → Patreon holds a "Log in with
+Patreon" button and two fields: the OAuth **Client ID** and
+**Client Secret** of the user's own Patreon OAuth app, created
+at https://www.patreon.com/portal/registration/register-clients with redirect
+URI `https://brew-store.github.io/patreon-callback.html`. BrewStore ships NO Patreon
+secret — it cannot, or anyone could pull it out of the app —
+so login stays disabled until both fields are filled. The
+credentials and the access/refresh tokens live in the Keychain
+only; the secret is used exactly once per login, in the POST
+body of the token exchange, over HTTPS. Patreon REFUSED the
+`brewstore://patreon-auth` custom-scheme redirect URI at
+registration (2026-12-07: "not supported by client"), so since
+v1.3.1 build 27 the registered redirect URI is the https
+callback page, which is live on the Pages site and hands the
+code straight back to the app (`patreon-callback.html`).
 
 AltStore-format sources support Patreon too, with no native fields:
 a per-app `patreon` object (`{ "pledge": 3, "currency": "EUR",
@@ -288,7 +326,9 @@ a per-app `patreon` object (`{ "pledge": 3, "currency": "EUR",
 `patreonURL`. The pledge maps to the monthly price; an object with no
 `pledge` is still a paid app (button `Pay`, no amount). A bare source
 `patreonURL` with no per-app `patreon` object is a donation link only
-— no Pay button.
+— no Pay button. Since v1.3.1 the `tiers` array is read and used
+for verification (see above); `benefit` is display text only and
+is not stored.
 
 ### In-app payment (processor-hosted checkout in BrewStore)
 

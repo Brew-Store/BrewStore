@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>BrewStore — Patreon login</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; text-align: center; padding: 4em 1em; color: #222; }
+  a { color: #FF6A00; }
+</style>
+</head>
+<body>
+<!--
+  BrewStore v1.3.1 — Patreon OAuth callback intermediary.
+
+  NOT DEPLOYED. This file lives in the source tree only, for the
+  case where Patreon refuses to register the custom-scheme
+  redirect URI (brewstore://patreon-auth) when the BrewStore
+  OAuth app is created: Patreon has historically required
+  http(s) redirect URIs. If that happens, host THIS page at
+  https://brew-store.github.io/patreon-callback.html (Devon's
+  go-ahead required — it is a website change) and register
+  THAT URL as the OAuth app's redirect URI instead. The login
+  flow is otherwise unchanged: Patreon sends ?code= here, this
+  page hands the code straight back to the app — no code, token
+  or secret is ever stored, logged, or sent anywhere else.
+
+  Do NOT deploy this file without Devon saying so.
+-->
+<h1>Returning to BrewStore…</h1>
+<p id="msg">If BrewStore doesn't open on its own, tap the link below.</p>
+<p><a id="back" href="#">Open BrewStore</a></p>
+<script>
+  var params = new URLSearchParams(window.location.search);
+  var code = params.get("code");
+  var state = params.get("state");
+  if (code) {
+    var target = "brewstore://patreon-auth?code=" + encodeURIComponent(code);
+    if (state) target += "&state=" + encodeURIComponent(state);
+    document.getElementById("back").href = target;
+    window.location.replace(target);
+  } else {
+    document.getElementById("msg").textContent =
+      "Patreon didn't send a login code back. Close this page and try logging in again from BrewStore.";
+    document.getElementById("back").textContent = "Open BrewStore";
+    document.getElementById("back").href = "brewstore://";
+  }
+</script>
+</body>
+</html>

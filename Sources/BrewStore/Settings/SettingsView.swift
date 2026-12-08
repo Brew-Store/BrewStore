@@ -36,11 +36,16 @@ struct SettingsView: View {
     @State private var updateBusy = false
     @State private var updateStatus: String?
 
+    /// v1.3.1: Patreon login state (shared singleton — the
+    /// payment sheet observes the same instance).
+    @StateObject private var patreon = BruPatreonAuth.shared
+
     var body: some View {
         NavigationStack {
             List {
                 certificatesSection
                 updateSection
+                patreonSection
                 signingDefaultsSection
                 jitSection
                 behaviourSection
@@ -302,6 +307,66 @@ struct SettingsView: View {
         case .failure(let failure):
             return failure.message
         }
+    }
+
+
+    // MARK: - Patreon (v1.3.1)
+
+    /// Patreon login: verifies pledges with Patreon, so
+    /// Patreon apps unlock only for a real active pledge.
+    /// Login is MANDATORY for Patreon payments — there is no
+    /// pay-on-trust option for them. The Client ID + Client
+    /// Secret come from the user's own Patreon OAuth app and
+    /// live in the Keychain only; BrewStore ships no Patreon
+    /// secret. The redirect URI must match exactly what the
+    /// OAuth app registers.
+    private var patreonSection: some View {
+        Section(header: Text("Patreon"), footer: Text("Patreon login checks your pledges with Patreon, so a Patreon app unlocks only when you actually pledge to its creator. The Client ID and Client Secret come from your own Patreon OAuth app — create one at patreon.com/portal/registration/register-clients and register this exact redirect URI: https://brew-store.github.io/patreon-callback.html — and are stored in the Keychain only. The download link is still public in the source, so this verifies the payment; it isn't copy protection.")) {
+            HStack {
+                Text("Status")
+                Spacer()
+                Text(patreonStatusText)
+                    .foregroundColor(.secondary)
+            }
+            TextField("Client ID", text: $patreon.clientID)
+                .autocapitalization(.none)
+                .disableAutocorrection(true)
+            SecureField("Client Secret", text: $patreon.clientSecret)
+            Link("Create an OAuth app at patreon.com/portal/registration/register-clients",
+                 destination: URL(string: "https://www.patreon.com/portal/registration/register-clients")!)
+            if patreon.isLoggedIn {
+                Button {
+                    patreon.logOut()
+                } label: {
+                    Label("Log out of Patreon", systemImage: "person.crop.circle.badge.xmark")
+                }
+            } else {
+                Button {
+                    patreon.beginLogin()
+                } label: {
+                    Label(patreon.isBusy ? "Logging in…" : "Log in with Patreon",
+                          systemImage: "person.crop.circle.badge.checkmark")
+                }
+                .disabled(!patreon.hasCredentials || patreon.isBusy)
+                if !patreon.hasCredentials {
+                    Text("Enter your Client ID and Client Secret above to log in.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+            if let message = patreon.statusMessage {
+                Text(message)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        }
+    }
+
+    private var patreonStatusText: String {
+        guard patreon.isLoggedIn else { return "Not logged in" }
+        return patreon.displayName.isEmpty
+            ? "Logged in"
+            : "Logged in as \(patreon.displayName)"
     }
 
     // MARK: - Signing defaults

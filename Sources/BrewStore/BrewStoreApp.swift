@@ -49,9 +49,34 @@ struct BrewStoreApp: App {
                 // only touches sources with an error, never
                 // refreshed, or older than 15 min, and throttles
                 // attempts to one per 60 s.
+                //
+                // v1.3.1 build 29: the same phase changes feed the
+                // self-install prompt watcher, so the 3-2-1
+                // countdown starts only after the system prompt's
+                // outcome is known — Cancel (prompt dismissed,
+                // app active again, never backgrounded) starts
+                // no countdown and suspends nothing; Install
+                // (app backgrounded after the prompt) runs the
+                // countdown/suspend path. See
+                // BruSelfInstallPromptWatch (BrewSelfUpdate.swift)
+                // for the decision and its honest limits.
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active {
+                    switch phase {
+                    case .active:
                         Task { await state.sources.refreshStale() }
+                        #if canImport(UIKit)
+                        BruSelfInstallCountdown.shared.noteBecameActive()
+                        #endif
+                    case .inactive:
+                        #if canImport(UIKit)
+                        BruSelfInstallCountdown.shared.notePromptShown()
+                        #endif
+                    case .background:
+                        #if canImport(UIKit)
+                        BruSelfInstallCountdown.shared.noteBackgrounded()
+                        #endif
+                    @unknown default:
+                        break
                     }
                 }
                 .onOpenURL { url in

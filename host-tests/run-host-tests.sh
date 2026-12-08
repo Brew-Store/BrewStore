@@ -164,6 +164,17 @@ if [ "$FAIL" -eq 0 ]; then
     run_main_test BruUnlockCodeHostTest.swift \
         "BruModelsHostStub.swift $ROOT/Sources/BrewPayment.swift"
 fi
+# Patreon test (v1.3.1): the REAL BruPatreon.swift
+# (Foundation-only: authorize/token URLs, token + identity
+# parsing, campaign matching, pledge qualification, callback
+# parsing, gating) + the real parser/payment against the
+# BruApp stub (which mirrors the new patreonTiers field).
+# @main struct, like the payment test.
+if [ "$FAIL" -eq 0 ]; then
+    run_main_test BruPatreonHostTest.swift \
+        "BruModelsHostStub.swift $ROOT/Sources/BrewPayment.swift \
+         $ROOT/Sources/BrewSourceParser.swift $ROOT/Sources/BruPatreon.swift"
+fi
 if [ "$FAIL" -eq 0 ]; then
     run_main_test BruURLCodeHostTest.swift \
         "$ROOT/Sources/BrewURLCodes.swift"
@@ -386,6 +397,41 @@ if [ "$FAIL" -eq 0 ]; then
         FAIL=1
     elif ! "$WORK/BruStoresV105HostTest"; then
         echo "TEST FAILED: BruStoresV105HostTest.swift" >&2
+        FAIL=1
+    fi
+fi
+
+# Source-list identity test (v1.3.1 build 28): duplicate
+# bundleID@version rows collapse at the parse seam, across
+# sources in allApps, and in memory on load — the "apps
+# disappear from the list, reappear after scrolling" bug.
+# Same real sources as BruStoresV105HostTest.swift. The disk
+# sections run only when Documents/BrewStore does not already
+# exist and delete the tree they create; see the test file's
+# header.
+echo "--- BruSourceListIdentityHostTest.swift"
+cp BruSourceListIdentityHostTest.swift "$WORK/main.swift"
+if [ "$FAIL" -eq 0 ]; then
+    if ! "$SWIFTC" -O -I "$WORK" -I "$CZLIB_WORK" \
+            "$ROOT/BrewModels.swift" \
+            "$ROOT/Signing/BrewSigningModels.swift" \
+            "$ROOT/Signing/BrewSigningOptions.swift" \
+            "$ROOT/Signing/ZipArchive.swift" "$ROOT/Signing/ZipInflate.swift" \
+            "$ROOT/Sources/BrewDownloader.swift" \
+            "$ROOT/Sources/BrewPayment.swift" \
+            "$ROOT/Sources/BrewSourceParser.swift" \
+            "$ROOT/Sources/BrewAPTParser.swift" \
+            "$ROOT/Sources/BrewURLCodes.swift" \
+            "$ROOT/Sources/BrewStores.swift" \
+            "$ROOT/Sources/BrewSelfUpdate.swift" \
+            "$ROOT/Shared/BrewScopedFile.swift" \
+            BruStoresStubs.swift LoopbackTestServer.swift \
+            "$WORK/main.swift" "$WORK/SwiftUI.o" "$WORK/UIKit.o" "$WORK/Combine.o" "$WORK/czlib.o" -lz \
+            -o "$WORK/BruSourceListIdentityHostTest"; then
+        echo "COMPILE FAILED: BruSourceListIdentityHostTest.swift" >&2
+        FAIL=1
+    elif ! "$WORK/BruSourceListIdentityHostTest"; then
+        echo "TEST FAILED: BruSourceListIdentityHostTest.swift" >&2
         FAIL=1
     fi
 fi

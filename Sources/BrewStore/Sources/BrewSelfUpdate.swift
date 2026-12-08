@@ -206,3 +206,187 @@ struct BruCountdownState {
         return remaining > 0 ? remaining : nil
     }
 }
+
+/// The self-install prompt-outcome watcher (v1.3.1 build 29):
+/// a pure state machine deciding whether a self-install's system
+/// prompt ended in Install or Cancel — from the app lifecycle
+/// alone, because iOS gives the app NO callback for the
+/// itms-services prompt choice (`UIApplication.shared.open` only
+/// reports whether the URL opened).
+///
+/// State diagram:
+///
+///   idle --arm(self bundle ID)--> armed --prompt shown--> armed
+///     (promptShown = true)
+///   armed --app backgrounded--> installStarted (Install)
+///   armed --app active again--> confirmingCancel
+///     --grace delay, still active--> cancelled (Cancel)
+///     --app backgrounded in the window--> installStarted
+///   (terminal states reset to idle when consumed, so a later
+///   self-install can arm again; a non-BrewStore bundle ID never
+///   arms the watcher at all.)
+///
+/// Why the grace delay: on the Install path the app can pass
+/// through a brief active moment between the prompt dismissing
+/// and the app backgrounding. Reading that first active event
+/// as Cancel would kill the countdown for a real install, so
+/// Cancel is only confirmed after the app has stayed active for
+/// `cancelConfirmationDelay` with no backgrounding in between.
+///
+/// Second Install signal — the installd fetch (v1.3.1 build
+/// 29): the lifecycle alone cannot tell Install from Cancel
+/// when tapping Install leaves the app in the foreground (the
+/// app stays frontmost while the new version downloads, never
+/// backgrounding) — the become-active signal then fires for both
+/// choices. installd, however, only fetches the .ipa from
+/// BrewStore's own embedded OTA server AFTER the user taps
+/// Install (the manifest is fetched before the prompt; the .ipa
+/// is fetched only once the install starts), so a fetch
+/// observed while the watcher is armed IS Install, whatever
+/// the app does on screen. `noteInstallFetch()` carries that
+/// signal: armed or confirming-Cancel + fetch observed =
+/// Install, same outcome as backgrounding. Cancel produces no
+/// fetch, so no countdown ever starts on a Cancel. Do NOT fake
+/// this signal — it must come from the server's /app.ipa
+/// handler only (see BruOTAServer.onIPAFetch).
+struct BruSelfInstallPromptWatch {
+    /// The watcher's states.
+    enum State: Equatable {
+        /// Nothing being watched.
+        case idle
+        /// A self-install was handed off to iOS; the prompt
+        /// outcome is not yet known.
+        case armed
+        /// The app became active again after the prompt; Cancel
+        /// is NOT yet confirmed — the grace delay is running.
+        case confirmingCancel
+        /// Install: the app backgrounded after the trigger.
+        case installStarted
+        /// Cancel: the prompt was dismissed and the app stayed
+        /// active (never backgrounded since the trigger).
+        case cancelled
+    }
+
+    /// What the presenter should do in response to an event.
+    enum Outcome: Equatable {
+        /// Nothing to do.
+        case none
+        /// The app became active again: start the Cancel
+        /// confirmation timer; if it fires with the app still
+        /// active, call `confirmCancel()`.
+        case beginCancelConfirmation
+        /// Install: start the countdown/suspend path.
+        case startCountdown
+        /// Cancel confirmed: start no countdown, suspend
+        /// nothing, stay exactly where the app is.
+        case cancelled
+    }
+
+    /// How long the watcher waits after the app becomes active
+    /// again before concluding Cancel (see the header note).
+    static let cancelConfirmationDelay: TimeInterval = 1.5
+
+    private(set) var state: State = .idle
+    /// True once the system prompt has been seen (the app
+    /// resigned active) since arming.
+    private(set) var promptShown = false
+    /// True once installd fetched the .ipa from the embedded
+    /// OTA server while the watcher was armed — the definitive
+    /// Install signal (v1.3.1 build 29). Never set by the
+    /// lifecycle events; only by `noteInstallFetch()`.
+    private(set) var installFetchObserved = false
+
+    /// Arm the watcher after a self-install was handed off to
+    /// iOS. Only BrewStore's own bundle ID arms it; any other
+    /// app leaves the watcher untouched (idle). Re-arming resets
+    /// a previous watch (a fresh Install tap replaces the old
+    /// one, same as the installer replacing its server).
+    @discardableResult
+    mutating func arm(bundleID: String) -> Outcome {
+        guard BruSelfUpdate.isSelfInstall(bundleID: bundleID) else { return .none }
+        state = .armed
+        promptShown = false
+        installFetchObserved = false
+        return .none
+    }
+
+    /// The system prompt appeared (the app resigned active).
+    mutating func notePromptShown() {
+        guard state == .armed else { return }
+        promptShown = true
+    }
+
+    /// The app entered the background while being watched: the
+    /// Install path — the system took over for the install.
+    /// Wins over a pending Cancel confirmation (a transient
+    /// active blip before backgrounding is not a Cancel).
+    @discardableResult
+    mutating func noteBackgrounded() -> Outcome {
+        switch state {
+        case .armed, .confirmingCancel:
+            state = .installStarted
+            return .startCountdown
+        default:
+            return .none
+        }
+    }
+
+    /// installd fetched the .ipa from the embedded OTA server
+    /// while being watched: the Install path — the user tapped
+    /// Install and the download has started. Wins over a pending
+    /// Cancel confirmation, exactly like backgrounding: a fetch
+    /// observed during the grace window is Install, not Cancel.
+    /// From a terminal state (idle / installStarted / cancelled)
+    /// it is a no-op — a fetch belongs to the install this watch
+    /// was armed for, and the singleton resets the watch once a
+    /// terminal outcome is consumed.
+    @discardableResult
+    mutating func noteInstallFetch() -> Outcome {
+        switch state {
+        case .armed, .confirmingCancel:
+            installFetchObserved = true
+            state = .installStarted
+            return .startCountdown
+        default:
+            return .none
+        }
+    }
+
+    /// The app became active again while being watched: possibly
+    /// Cancel — but only a candidate until the grace delay
+    /// confirms it (see the header note). If the prompt never
+    /// appeared at all, there is nothing to watch: disarm at
+    /// once instead of leaking an armed watcher.
+    @discardableResult
+    mutating func noteBecameActive() -> Outcome {
+        switch state {
+        case .armed:
+            guard promptShown else {
+                state = .cancelled
+                return .cancelled
+            }
+            state = .confirmingCancel
+            return .beginCancelConfirmation
+        default:
+            return .none
+        }
+    }
+
+    /// The Cancel confirmation timer fired: if the app is still
+    /// only confirming (it never backgrounded in the window),
+    /// Cancel is confirmed — no countdown, no suspend.
+    @discardableResult
+    mutating func confirmCancel() -> Outcome {
+        guard state == .confirmingCancel else { return .none }
+        state = .cancelled
+        return .cancelled
+    }
+
+    /// Back to idle after a terminal outcome is consumed, so a
+    /// later self-install can arm again.
+    mutating func reset() {
+        state = .idle
+        promptShown = false
+        installFetchObserved = false
+    }
+}
