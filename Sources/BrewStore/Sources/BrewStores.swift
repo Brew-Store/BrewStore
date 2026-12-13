@@ -153,6 +153,44 @@ fileprivate enum BruStorePersistence {
         guard let data = try? Data(contentsOf: fileURL) else { return ([], 0, false, 0, nil, 0, nil, []) }
         var bytes = data
         if bytes.starts(with: [0xEF, 0xBB, 0xBF]) { bytes.removeFirst(3) }
+        // v1.3.2 build 36 fast path (boot lag): the record-by-
+        // record path below parses the whole file with
+        // JSONSerialization, re-encodes every record, and decodes
+        // it again — with 70 sources carrying their apps inline
+        // (an ~11 MB sources.json at 70 x 200 apps) that measured
+        // ~9.4 s on the Linux host, all of it synchronous on the
+        // main thread before the first frame. The models decode
+        // tolerantly themselves now (v1.0.11), so a clean file —
+        // every record an object — decodes identically as one
+        // whole-array JSONDecoder pass (~1.3 s on the same host
+        // fixture), nested/field drops included via
+        // BruDecodeDropLog. Anything the whole-array decode
+        // rejects (a non-object record, a {"sources": [...]}
+        // wrapper, a lone dict, corrupt JSON) falls through to
+        // the record-by-record path below unchanged, so damaged
+        // rows, drop reporting, and the unreadable handling keep
+        // their exact v1.0.12 behaviour. Two pathological
+        // hand-edited-file cases decode MORE tolerantly here
+        // than the old JSONSerialization round-trip did (a 1e400
+        // number loads with that field nil instead of rejecting
+        // the whole file; duplicate keys resolve first-wins
+        // instead of last-wins) — neither can occur in a file
+        // BrewStore itself wrote. The one cosmetic difference:
+        // fast-path drop details carry no "record[N]" prefix
+        // (the whole-array decode does not attribute a nested
+        // drop to its record); dropped RECORDS still get the
+        // prefix, because they only ever come from the fallback
+        // path.
+        BruDecodeDropLog.reset()
+        if let kept = try? JSONDecoder().decode([T].self, from: bytes) {
+            let (nested, fields) = BruDecodeDropLog.take()
+            let details = nested + fields
+            let detail: String? = details.isEmpty ? nil
+                : details.prefix(5).joined(separator: "; ")
+                    + (details.count > 5 ? "; … (+\(details.count - 5) more)" : "")
+            return (kept, 0, false, nested.count, detail, kept.count, nil, [])
+        }
+        _ = BruDecodeDropLog.take()
         guard let parsed = try? JSONSerialization.jsonObject(with: bytes) else {
             return ([], 0, true, 0, nil, 0, "\(fileURL.lastPathComponent) is not valid JSON", [])
         }
@@ -310,13 +348,138 @@ struct BruDamagedSource: Equatable, Identifiable {
     let rawPreview: String // first 200 chars of the raw record JSON
 }
 
+/// Refresh-activity state machine (v1.3.2 build 36): drives the
+/// spinning wheel Devon asked for — visible while sources are
+/// refreshing, gone when refreshing is done. Pure value logic so
+/// the host suite can exercise every transition.
+///
+/// Two counters, because neither alone is truthful:
+///   - `batchDepth`: refreshAll / refreshStale runs in flight.
+///     A batch counts from the moment it starts until its last
+///     source lands, including the gaps where bounded
+///     concurrency has not started the next source yet — a
+///     spinner driven only by in-flight fetches would flicker
+///     off between waves. Overlapping batches (launch refreshAll
+///     racing a foreground refreshStale, pull-to-refresh during
+///     either) stack: the wheel hides only when ALL of them
+///     finish.
+///   - `inFlightIDs`: individual source fetches (the per-row
+///     refresh button starts one with no batch around it).
+/// Every start is paired with a finish on every path — the store
+/// finishes sources in a `defer`, so an error, a timeout, or a
+/// parse failure still counts down; the wheel can never get
+/// stuck spinning. Finishes floor at zero / no-op on unknown ids,
+/// so a double-finish can never drive the state negative and
+/// hide a later refresh.
+struct BruRefreshActivity: Equatable {
+    private(set) var batchDepth = 0
+    private(set) var inFlightIDs: Set<String> = []
+
+    var isRefreshing: Bool { batchDepth > 0 || !inFlightIDs.isEmpty }
+
+    mutating func batchStarted() { batchDepth += 1 }
+    mutating func batchFinished() { batchDepth = max(0, batchDepth - 1) }
+    mutating func sourceStarted(id: String) { inFlightIDs.insert(id) }
+    mutating func sourceFinished(id: String) { inFlightIDs.remove(id) }
+}
+
+/// The enabled-source catalogue Today renders (v1.3.2 build 36):
+/// deduped apps, a precomputed lowercase search string per app
+/// (parallel to `apps`), and the ordered category list. Built
+/// once per sources change and cached by the store — before
+/// this, `allApps` re-ran the flatMap + dedupe on EVERY access
+/// (Today's body reached it ~4 times per render, ~84 ms a time
+/// on the host fixture of 70 sources x 200 apps, and every one
+/// of the ~140 refresh publishes during a launch refresh
+/// re-rendered Today), categories were an O(apps x categories)
+/// scan per render, and search lowercased three fields per app
+/// per keystroke. Pure build function so the host suite can
+/// verify it directly.
+struct BruCatalogue: Equatable {
+    var apps: [BruApp] = []
+    /// Lowercase "name developer category" per app, parallel to
+    /// `apps` — the search filter is a plain `contains` over
+    /// these instead of lowercasing 14,000 apps per keystroke.
+    var searchText: [String] = []
+    /// "All" first, then each non-empty category in first-seen
+    /// order — exactly the list Today built per render before.
+    var categories: [String] = ["All"]
+
+    static func build(sources: [BruSource]) -> BruCatalogue {
+        // v1.3.1 build 28: the same app in two enabled sources
+        // (or twice in one) would otherwise reach Today with a
+        // duplicate row id and vanish on scroll — dedupe here,
+        // first source wins, order preserved.
+        let apps = BruSourceParser.dedupedApps(
+            sources.filter { $0.isEnabled }.flatMap { $0.apps })
+        var catalogue = BruCatalogue()
+        catalogue.apps = apps
+        catalogue.searchText = apps.map {
+            // \u{1} separators: a query can never span fields, so
+            // `contains` over the joined string matches exactly
+            // when the query is inside the name, the developer,
+            // or the category — the old three-field OR filter.
+            "\($0.name)\u{1}\($0.developerName)\u{1}\($0.category)".lowercased()
+        }
+        var seen: Set<String> = ["All"]
+        for app in apps where !app.category.isEmpty && seen.insert(app.category).inserted {
+            catalogue.categories.append(app.category)
+        }
+        return catalogue
+    }
+}
+
 @MainActor
 final class BruSourceStore: ObservableObject {
-    @Published private(set) var sources: [BruSource] = []
+    @Published private(set) var sources: [BruSource] = [] {
+        // v1.3.2 build 36: any sources change invalidates the
+        // cached catalogue / tweaks list below; they rebuild
+        // lazily on next access (once per change, not per
+        // render). The per-source save-encode cache is keyed by
+        // value comparison, so it needs no invalidation here.
+        didSet {
+            cachedCatalogue = nil
+            cachedAllTweaks = nil
+        }
+    }
     /// Sources with a fetch in flight. SourcesView reads this for
     /// the per-source spinner; refreshAll/refreshStale publish
     /// each source the moment its own fetch lands.
     @Published private(set) var refreshingIDs: Set<String> = []
+
+    /// v1.3.2 build 36: true while any source refresh is running
+    /// (a refreshAll/refreshStale batch or a single-row refresh).
+    /// Drives the spinning wheel in the Sources and Today
+    /// toolbars. Published only on the false<->true flip, so a
+    /// 70-source refresh invalidates the UI twice for the wheel,
+    /// not once per source. See BruRefreshActivity.
+    @Published private(set) var isRefreshing = false
+    private var refreshActivity = BruRefreshActivity()
+
+    /// Cached derived lists (v1.3.2 build 36), rebuilt lazily
+    /// after any sources change — see the `sources` didSet.
+    private var cachedCatalogue: BruCatalogue?
+    private var cachedAllTweaks: [BruTweak]?
+
+    /// v1.3.2 build 36: refresh write-backs defer their save
+    /// while a batch refresh runs, so a 70-source refresh writes
+    /// sources.json ONCE at the end instead of 70 times (each
+    /// save re-encoded the whole ~11 MB file on the main thread
+    /// — ~815 ms a time on the host fixture, the dominant boot
+    /// freeze). `saveAfterRefresh()` is the deferred path;
+    /// explicit user actions (toggle, remove, add) still call
+    /// `save()` directly and persist immediately, batch or not.
+    private var refreshSaveDeferralDepth = 0
+    private var refreshSavePending = false
+
+    /// v1.3.2 build 36: per-source encoded-JSON cache for save().
+    /// Keyed by source id, validated by value equality: an
+    /// unchanged source reuses its bytes, so saving after a
+    /// toggle or a one-source refresh re-encodes only what
+    /// changed instead of all 70 sources. The joined bytes are
+    /// the same JSON array `JSONEncoder().encode(sources)`
+    /// produced (elements joined with commas inside brackets).
+    private var encodedSourceCache: [String: (source: BruSource, data: Data)] = [:]
 
     /// Retained load/save state (v1.0.11): the last save failure,
     /// if any (nil after a successful save), when the last save
@@ -518,11 +681,20 @@ final class BruSourceStore: ObservableObject {
         // A fetch already in flight for this source wins — a second
         // caller (refreshAll racing refreshStale, a double-tap)
         // must not start a duplicate fetch for the same source.
+        // The early return happens BEFORE the activity count, so
+        // the overlapping caller never inflates it: the first
+        // caller's finish is the one that counts down.
         guard !refreshingIDs.contains(id) else { return }
         guard let index = sources.firstIndex(where: { $0.id == id }),
               let url = sources[index].url else { return }
         refreshingIDs.insert(id)
-        defer { refreshingIDs.remove(id) }
+        refreshActivity.sourceStarted(id: id)
+        syncIsRefreshing()
+        defer {
+            refreshingIDs.remove(id)
+            refreshActivity.sourceFinished(id: id)
+            syncIsRefreshing()
+        }
         // Copy out first: an actor-isolated element cannot be passed
         // inout across an await.
         var updated = sources[index]
@@ -539,22 +711,80 @@ final class BruSourceStore: ObservableObject {
             updated.isEnabled = sources[fresh].isEnabled
             sources[fresh] = updated
         }
-        save()
+        // v1.3.2 build 36: deferred while a batch refresh runs —
+        // one save at the end of the batch, not one per source.
+        saveAfterRefresh()
+    }
+
+    /// Publish the wheel state only when it actually flips.
+    private func syncIsRefreshing() {
+        let value = refreshActivity.isRefreshing
+        if value != isRefreshing { isRefreshing = value }
+    }
+
+    /// How many source fetches run at once during a batch refresh
+    /// (v1.3.2 build 36). v1.0.3 fetched ALL enabled sources in
+    /// parallel: with 70+ sources that is 70 simultaneous
+    /// downloads + parses landing on the main thread in bursts,
+    /// each publishing and (before build 36) saving. Six at a
+    /// time keeps the pipe full without the thundering herd;
+    /// total refresh time is bounded by the slowest sources
+    /// either way.
+    static let maxConcurrentRefreshes = 6
+
+    /// Shared batch runner for refreshAll / refreshStale: bounded
+    /// concurrency, the activity batch count (spinner), and the
+    /// deferred save (one write when the batch lands). An empty
+    /// batch starts no activity — refreshing nothing shows no
+    /// wheel. Each source still publishes the moment its own
+    /// fetch lands, exactly as v1.0.3.
+    private func refreshBatch(ids: [String]) async {
+        guard !ids.isEmpty else { return }
+        refreshActivity.batchStarted()
+        syncIsRefreshing()
+        refreshSaveDeferralDepth += 1
+        defer {
+            refreshSaveDeferralDepth -= 1
+            if refreshSaveDeferralDepth == 0 && refreshSavePending {
+                refreshSavePending = false
+                save()
+            }
+            refreshActivity.batchFinished()
+            syncIsRefreshing()
+        }
+        await withTaskGroup(of: Void.self) { group in
+            var next = 0
+            // Prime the pump with up to maxConcurrentRefreshes
+            // fetches, then start one more each time one lands.
+            while next < min(Self.maxConcurrentRefreshes, ids.count) {
+                let id = ids[next]
+                next += 1
+                group.addTask { [weak self] in
+                    guard let self else { return }
+                    await self.refreshSource(id: id)
+                }
+            }
+            while await group.next() != nil {
+                if next < ids.count {
+                    let id = ids[next]
+                    next += 1
+                    group.addTask { [weak self] in
+                        guard let self else { return }
+                        await self.refreshSource(id: id)
+                    }
+                }
+            }
+        }
     }
 
     /// v1.0.3: all enabled sources fetch IN PARALLEL (TaskGroup).
     /// Each source publishes its result the moment its own fetch
     /// lands — a slow source no longer blocks every source after
     /// it. Fetch logic itself is untouched (fetch/fetchAPT).
+    /// v1.3.2 build 36: parallelism is bounded (see
+    /// maxConcurrentRefreshes) and the batch saves once.
     func refreshAll() async {
-        await withTaskGroup(of: Void.self) { group in
-            for source in sources where source.isEnabled {
-                group.addTask { [weak self] in
-                    guard let self else { return }
-                    await self.refreshSource(id: source.id)
-                }
-            }
-        }
+        await refreshBatch(ids: sources.filter { $0.isEnabled }.map { $0.id })
     }
 
     /// Foreground recovery (BrewStoreApp scenePhase .active): refresh
@@ -574,28 +804,31 @@ final class BruSourceStore: ObservableObject {
             guard let lastRefresh = source.lastRefresh else { return true }
             return now.timeIntervalSince(lastRefresh) > interval
         }
-        await withTaskGroup(of: Void.self) { group in
-            for source in stale {
-                group.addTask { [weak self] in
-                    guard let self else { return }
-                    await self.refreshSource(id: source.id)
-                }
-            }
-        }
+        await refreshBatch(ids: stale.map { $0.id })
     }
 
     // MARK: Derived lists
 
+    /// The enabled-source catalogue (apps + search text +
+    /// categories), cached until the next sources change
+    /// (v1.3.2 build 36 — see BruCatalogue). Today reads this
+    /// once per render instead of re-deriving it per access.
+    var catalogue: BruCatalogue {
+        if let cachedCatalogue { return cachedCatalogue }
+        let built = BruCatalogue.build(sources: sources)
+        cachedCatalogue = built
+        return built
+    }
+
     var allApps: [BruApp] {
-        // v1.3.1 build 28: the same app in two enabled sources
-        // (or twice in one) would otherwise reach Today with a
-        // duplicate row id and vanish on scroll — dedupe here,
-        // first source wins, order preserved.
-        BruSourceParser.dedupedApps(sources.filter { $0.isEnabled }.flatMap { $0.apps })
+        catalogue.apps
     }
 
     var allTweaks: [BruTweak] {
-        sources.filter { $0.isEnabled }.flatMap { $0.tweaks }
+        if let cachedAllTweaks { return cachedAllTweaks }
+        let built = sources.filter { $0.isEnabled }.flatMap { $0.tweaks }
+        cachedAllTweaks = built
+        return built
     }
 
     func source(id: String) -> BruSource? {
@@ -796,6 +1029,73 @@ final class BruSourceStore: ObservableObject {
         // and loads normally. No replacement filter.
     }
 
+    /// The refresh write-back save (v1.3.2 build 36): while a
+    /// batch refresh runs, the write is deferred to one save at
+    /// the end of the batch; a lone refreshSource (per-row
+    /// button) saves immediately, as before. Explicit user
+    /// actions never come through here — they call save()
+    /// directly and persist at once, batch or not.
+    private func saveAfterRefresh() {
+        if refreshSaveDeferralDepth > 0 {
+            refreshSavePending = true
+            return
+        }
+        save()
+    }
+
+    /// sources.json bytes via the per-source encode cache
+    /// (v1.3.2 build 36): unchanged sources reuse their encoded
+    /// bytes (validated by value equality), so a save after a
+    /// toggle or a one-source refresh re-encodes only what
+    /// changed. The result is the same JSON array
+    /// `JSONEncoder().encode(sources)` produced. Nil only when
+    /// an element fails to encode (the caller then falls back
+    /// to the plain whole-array path and its error reporting).
+    private func encodedSourcesData() -> Data? {
+        let encoder = JSONEncoder()
+        var parts: [Data] = []
+        parts.reserveCapacity(sources.count)
+        var liveIDs: Set<String> = []
+        for source in sources {
+            liveIDs.insert(source.id)
+            if let cached = encodedSourceCache[source.id], cached.source == source {
+                parts.append(cached.data)
+            } else if let data = try? encoder.encode(source) {
+                encodedSourceCache[source.id] = (source: source, data: data)
+                parts.append(data)
+            } else {
+                return nil
+            }
+        }
+        // Prune entries for removed sources so the cache cannot
+        // grow without bound across add/remove cycles.
+        if encodedSourceCache.count > liveIDs.count {
+            encodedSourceCache = encodedSourceCache.filter { liveIDs.contains($0.key) }
+        }
+        var out = Data("[".utf8)
+        for (index, part) in parts.enumerated() {
+            if index > 0 { out.append(Data(",".utf8)) }
+            out.append(part)
+        }
+        out.append(Data("]".utf8))
+        return out
+    }
+
+    /// Record a save outcome. lastSaveError publishes only when
+    /// it actually changes (v1.3.2 build 36): assigning nil over
+    /// nil still fires @Published, and with the forwarded
+    /// objectWillChange that re-rendered every tab on every
+    /// save. lastSaveAt still records every successful save.
+    private func noteSaveOutcome(failure: String?) {
+        if let failure {
+            if lastSaveError != failure { lastSaveError = failure }
+            SigningLog.shared.info("Sources save failed: \(failure) (\(fileURL.path))")
+        } else {
+            if lastSaveError != nil { lastSaveError = nil }
+            lastSaveAt = Date()
+        }
+    }
+
     func save() {
         // v1.0.12: write the in-memory sources PLUS the preserved
         // damaged rows, so an unrelated save (a toggle, a refresh)
@@ -808,15 +1108,17 @@ final class BruSourceStore: ObservableObject {
         // the damaged rows when the merge can be avoided (the
         // fallback only triggers when the merge itself failed, in
         // which case writing sources alone is the only safe write).
+        // v1.3.2 build 36: the sources encoding comes from the
+        // per-source cache (encodedSourcesData) on both paths.
+        let encoded = encodedSourcesData()
         if !preservedRawRecords.isEmpty,
-           let encoded = try? JSONEncoder().encode(sources),
+           let encoded,
            let array = try? JSONSerialization.jsonObject(with: encoded) as? [Any],
            let merged = try? JSONSerialization.data(withJSONObject: array + preservedRawRecords) {
             do {
                 try FileManager.default.createDirectory(at: BruPaths.sourcesURL, withIntermediateDirectories: true)
                 try merged.write(to: fileURL, options: .atomic)
-                lastSaveError = nil
-                lastSaveAt = Date()
+                noteSaveOutcome(failure: nil)
                 return
             } catch {
                 SigningLog.shared.info("Sources save: damaged-record merge write failed (\(error.localizedDescription)) — falling back to sources only (\(fileURL.path))")
@@ -824,12 +1126,23 @@ final class BruSourceStore: ObservableObject {
         } else if !preservedRawRecords.isEmpty {
             SigningLog.shared.info("Sources save: damaged-record merge failed to encode — falling back to sources only (\(fileURL.path))")
         }
+        if let encoded {
+            do {
+                try FileManager.default.createDirectory(at: BruPaths.sourcesURL, withIntermediateDirectories: true)
+                try encoded.write(to: fileURL, options: .atomic)
+                noteSaveOutcome(failure: nil)
+                return
+            } catch {
+                noteSaveOutcome(failure: error.localizedDescription)
+                return
+            }
+        }
+        // Encode-cache path failed (an element would not encode):
+        // the original whole-array path, with its error reporting.
         if let failure = BruStorePersistence.saveRecords(sources, to: fileURL, directory: BruPaths.sourcesURL) {
-            lastSaveError = failure
-            SigningLog.shared.info("Sources save failed: \(failure) (\(fileURL.path))")
+            noteSaveOutcome(failure: failure)
         } else {
-            lastSaveError = nil
-            lastSaveAt = Date()
+            noteSaveOutcome(failure: nil)
         }
     }
 

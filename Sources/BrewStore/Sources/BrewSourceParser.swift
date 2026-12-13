@@ -620,6 +620,32 @@ enum BruSourceParser {
         return nil
     }
 
+    // v1.3.2 build 36: cached date formatters (same fix as
+    // BruTolerantDecode.parseDateString) — parseDate runs once
+    // per app per source parse, and allocating + mutating a
+    // formatter pair per call was pure CPU contention during a
+    // 70-source boot refresh. One immutable instance per
+    // format; nothing mutates them after creation.
+    private static let isoFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let fixedFormatters: [DateFormatter] = [
+        "yyyy-MM-dd", "yyyy-MM-dd HH:mm:ss", "yyyy/MM/dd",
+    ].map { format in
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = format
+        return f
+    }
+
     /// Accepts ISO8601 (with/without fractional seconds) and "yyyy-MM-dd"
     /// (plus "yyyy-MM-dd HH:mm:ss" as a courtesy). Returns nil otherwise.
     static func parseDate(_ value: Any?) -> Date? {
@@ -632,16 +658,9 @@ enum BruSourceParser {
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = iso.date(from: trimmed) { return date }
-        iso.formatOptions = [.withInternetDateTime]
-        if let date = iso.date(from: trimmed) { return date }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        for format in ["yyyy-MM-dd", "yyyy-MM-dd HH:mm:ss", "yyyy/MM/dd"] {
-            formatter.dateFormat = format
+        if let date = isoFractionalFormatter.date(from: trimmed) { return date }
+        if let date = isoFormatter.date(from: trimmed) { return date }
+        for formatter in fixedFormatters {
             if let date = formatter.date(from: trimmed) { return date }
         }
         return nil

@@ -33,15 +33,18 @@ struct BrewStoreApp: App {
                     BruPaths.ensureDirectories()
                 }
                 .task {
+                    // v1.3.2 build 36: the launch update check runs
+                    // CONCURRENTLY with the source refresh instead
+                    // of after it — with 70+ sources the refresh
+                    // can take a minute, and the "Update Found"
+                    // popup used to wait behind all of it (then
+                    // interrupt whatever Devon was doing). Same
+                    // check, same popup, same silence on failure.
+                    async let updateCheck: Void = state.checkSelfUpdateOnLaunch()
                     if state.settings.autoRefreshSourcesOnLaunch {
                         await state.sources.refreshAll()
                     }
-                    // v1.3.0: check the GitHub latest release once
-                    // per launch. Silent when there is no update /
-                    // no network / no release yet — the "Update
-                    // Found" popup only appears for a real newer
-                    // version.
-                    await state.checkSelfUpdateOnLaunch()
+                    await updateCheck
                 }
                 // v1.0.3: a failed launch fetch used to stay failed
                 // until relaunch — refresh stale/failed sources

@@ -93,9 +93,9 @@ if let repoRoot {
         checkOrientations("source Info.plist", plist)
         version = plist["CFBundleShortVersionString"] as? String ?? ""
         sourceBuild = plist["CFBundleVersion"] as? String ?? ""
-        check("source Info.plist: version is 1.3.1", version == "1.3.1")
-        check("source Info.plist: build is 32",
-              sourceBuild == "32")
+        check("source Info.plist: version is 1.3.2", version == "1.3.2")
+        check("source Info.plist: build is 36",
+              sourceBuild == "36")
     } else {
         check("source Info.plist parses", false)
     }
@@ -150,8 +150,8 @@ if let repoRoot {
         check("delivered IPA: Info.plist extracted (non-empty)", !plistData.isEmpty)
         if let plist = parsePlistData(plistData) {
             checkOrientations("delivered IPA Info.plist", plist)
-            check("delivered IPA: version is 1.3.1",
-                  (plist["CFBundleShortVersionString"] as? String) == "1.3.1")
+            check("delivered IPA: version is 1.3.2",
+                  (plist["CFBundleShortVersionString"] as? String) == "1.3.2")
             check("delivered IPA: build matches source",
                   (plist["CFBundleVersion"] as? String) == sourceBuild)
             check("delivered IPA: bundle ID is com.speakthepeak.brewstore",

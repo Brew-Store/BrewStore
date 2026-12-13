@@ -309,17 +309,22 @@ do {
             // which the store now guarantees unique). No custom
             // id: key may reintroduce a colliding identity.
             check("§5 Today renders in a LazyVStack", today.contains("LazyVStack"))
+            // v1.3.2 build 36: Today reads the store's cached
+            // catalogue once per render and passes the lists
+            // down (featuredSection(apps:) / appList(apps:)), so
+            // both app ForEaches are the plain ForEach(apps)
+            // form over the deduped catalogue apps.
             check("§5 Today ForEach uses the plain form",
-                  today.contains("ForEach(filteredApps)"))
+                  today.contains("ForEach(apps)"))
             check("§5 Today featured ForEach uses the plain form",
-                  today.contains("ForEach(featuredApps)"))
+                  today.contains("featuredSection(apps:") && today.contains("appList(apps:"))
             let appForEachLines = today.components(separatedBy: "\n").filter {
-                $0.contains("ForEach(filteredApps)") || $0.contains("ForEach(featuredApps)")
+                $0.contains("ForEach(apps)")
             }
             check("§5 Today app ForEach lines carry no custom id:",
-                  !appForEachLines.joined().contains("id:"))
-            check("§5 Today reads the deduped allApps",
-                  today.contains("state.sources.allApps"))
+                  !appForEachLines.isEmpty && !appForEachLines.joined().contains("id:"))
+            check("§5 Today reads the deduped catalogue",
+                  today.contains("state.sources.catalogue"))
         } else {
             check("§5 TodayView.swift readable", false)
         }
@@ -335,7 +340,9 @@ do {
             check("§5 BrewSourceDetailView.swift readable", false)
         }
         if let stores = read("Sources/BrewStores.swift") {
-            check("§5 allApps dedupes", stores.contains("dedupedApps(sources.filter"))
+            check("§5 catalogue dedupes enabled sources",
+                  stores.contains("dedupedApps(")
+                      && stores.contains("sources.filter { $0.isEnabled }"))
             check("§5 load dedupes in memory", stores.contains("dedupedApps(source.apps)"))
         } else {
             check("§5 BrewStores.swift readable", false)

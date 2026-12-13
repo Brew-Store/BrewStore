@@ -17,8 +17,8 @@ import SwiftUI
 enum BrewStore {
     static let appName = "BrewStore"
     static let bundleID = "com.speakthepeak.brewstore"
-    static let version = "1.3.1"
-    static let build = "32"
+    static let version = "1.3.2"
+    static let build = "36"
     /// Orange-Red palette.
     static let red = Color(red: 1.0, green: 0.23, blue: 0.19)      // #FF3B30
     static let orange = Color(red: 1.0, green: 0.42, blue: 0.0)    // #FF6A00
@@ -402,6 +402,37 @@ enum BruDecodeDropLog {
 /// dates accept ISO8601 / `yyyy-MM-dd` / epoch numbers, and a bad
 /// element inside a URL array is skipped while the good ones are kept.
 enum BruTolerantDecode {
+    // v1.3.2 build 36: cached date formatters. parseDateString
+    // used to allocate an ISO8601DateFormatter + DateFormatter
+    // (and mutate their formats) on EVERY call — during a
+    // 70-source refresh that is one allocation pair per app
+    // with a string date, ~14,000 pairs of CPU contention while
+    // the boot refresh runs. One immutable instance per format,
+    // created once; formatters are thread-safe for parsing as
+    // long as nobody mutates them after creation, and nothing
+    // here does.
+    private static let isoFractionalFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+    private static let isoFormatter: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+    private static let fixedFormatters: [DateFormatter] = [
+        "yyyy", "yyyy-MM-dd", "yyyy-MM-dd HH:mm:ss", "yyyy/MM/dd",
+        "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.SSS",
+        "EEE, dd MMM yyyy HH:mm:ss Z", "EEE, dd MMM yyyy HH:mm:ss zzz",
+    ].map { format in
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(secondsFromGMT: 0)
+        f.dateFormat = format
+        return f
+    }
+
     static func string<Key: CodingKey>(_ c: KeyedDecodingContainer<Key>, _ key: Key) -> String? {
         if let v = try? c.decodeIfPresent(String.self, forKey: key) { return v }
         if let v = try? c.decodeIfPresent(Int64.self, forKey: key) { return String(v) }
@@ -509,11 +540,7 @@ enum BruTolerantDecode {
         // Double("2024") would otherwise become 2024 seconds after
         // the 1970 epoch (1970-01-01 00:33:44) instead of the year.
         if t.count == 4, t.allSatisfy(\.isNumber) {
-            let year = DateFormatter()
-            year.locale = Locale(identifier: "en_US_POSIX")
-            year.timeZone = TimeZone(secondsFromGMT: 0)
-            year.dateFormat = "yyyy"
-            if let d = year.date(from: t) { return d }
+            if let d = fixedFormatters[0].date(from: t) { return d }
         }
         // A numeric string uses the same rule as the JSON-number
         // branch in date(): above 1e9 it is epoch seconds, below it
@@ -522,18 +549,9 @@ enum BruTolerantDecode {
             if value > 1_000_000_000 { return Date(timeIntervalSince1970: value) }
             return Date(timeIntervalSinceReferenceDate: value)
         }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = iso.date(from: t) { return d }
-        iso.formatOptions = [.withInternetDateTime]
-        if let d = iso.date(from: t) { return d }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        for format in ["yyyy-MM-dd", "yyyy-MM-dd HH:mm:ss", "yyyy/MM/dd",
-                       "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss.SSS",
-                       "EEE, dd MMM yyyy HH:mm:ss Z", "EEE, dd MMM yyyy HH:mm:ss zzz"] {
-            formatter.dateFormat = format
+        if let d = isoFractionalFormatter.date(from: t) { return d }
+        if let d = isoFormatter.date(from: t) { return d }
+        for formatter in fixedFormatters.dropFirst() {
             if let d = formatter.date(from: t) { return d }
         }
         return nil

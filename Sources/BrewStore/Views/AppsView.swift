@@ -49,6 +49,10 @@ struct AppsView: View {
     /// newer version of the same bundle ID in an ENABLED source
     /// (`allApps` is enabled-sources-only), numeric version
     /// comparison, unparseable versions never listed.
+    /// v1.3.2 build 36: computed ONCE per render pass in
+    /// appsNavigationContent and passed down — this used to be
+    /// a computed property the section read three times per
+    /// render, each one a full scan of the 14,000-app catalogue.
     private var updates: [BruAppUpdates.AppUpdate] {
         BruAppUpdates.availableUpdates(libraryApps: state.library.apps, sourceApps: state.sources.allApps)
     }
@@ -88,13 +92,13 @@ struct AppsView: View {
     /// The list itself, typed separately from `body`: with the
     /// v1.0.4 JIT sheet + alerts the single `body` expression grew
     /// past what the type checker handles in reasonable time.
-    private var libraryContent: some View {
+    private func libraryContent(updates: [BruAppUpdates.AppUpdate]) -> some View {
         Group {
             if state.library.apps.isEmpty {
                 emptyState
             } else {
                 List {
-                    updatesSection
+                    updatesSection(updates: updates)
                     ForEach(state.library.importing) { item in
                         importingRow(item)
                     }
@@ -226,8 +230,11 @@ struct AppsView: View {
     /// The remaining sheets/alerts chain onto this in `body`;
     /// attaching a sheet/alert to an ancestor works the same.
     private var appsNavigationContent: some View {
-        NavigationStack {
-            libraryContent
+        // v1.3.2 build 36: update detection once per render
+        // pass (see `updates`).
+        let updates = self.updates
+        return NavigationStack {
+            libraryContent(updates: updates)
             .navigationTitle("Apps")
             .task {
                 // v1.0.2: signed apps + orphans merge into the
@@ -357,7 +364,7 @@ struct AppsView: View {
     /// Detection is numeric per component against ENABLED sources
     /// only (see BruAppUpdates).
     @ViewBuilder
-    private var updatesSection: some View {
+    private func updatesSection(updates: [BruAppUpdates.AppUpdate]) -> some View {
         if !updates.isEmpty {
             Section {
                 ForEach(updates) { update in

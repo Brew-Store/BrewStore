@@ -972,6 +972,40 @@ if [ "$FAIL" -eq 0 ]; then
     fi
 fi
 
+# Boot-lag + refresh-wheel test (v1.3.2 build 36): the REAL
+# BruSourceStore — BruRefreshActivity state machine, cached
+# catalogue, fast-path load + damaged fallback, per-source
+# save-encode cache, batched refresh save, bounded refresh
+# concurrency, isRefreshing wheel against loopback sources.
+# Same real sources as BruStoresHostTest.swift.
+echo "--- BruBootLagHostTest.swift"
+cp BruBootLagHostTest.swift "$WORK/main.swift"
+if [ "$FAIL" -eq 0 ]; then
+    if ! "$SWIFTC" -O -I "$WORK" -I "$CZLIB_WORK" \
+            "$ROOT/BrewModels.swift" \
+            "$ROOT/Signing/BrewSigningModels.swift" \
+            "$ROOT/Signing/BrewSigningOptions.swift" \
+            "$ROOT/Signing/ZipArchive.swift" "$ROOT/Signing/ZipInflate.swift" \
+            "$ROOT/Sources/BrewDownloader.swift" \
+            "$ROOT/Sources/BrewPayment.swift" \
+            "$ROOT/Sources/BrewSourceParser.swift" \
+            "$ROOT/Sources/BrewAPTParser.swift" \
+            "$ROOT/Sources/BrewURLCodes.swift" \
+            "$ROOT/Sources/BrewStores.swift" \
+            "$ROOT/Sources/BruAppUpdates.swift" \
+            "$ROOT/Sources/BrewSelfUpdate.swift" \
+            "$ROOT/Shared/BrewScopedFile.swift" \
+            BruStoresStubs.swift LoopbackTestServer.swift \
+            "$WORK/main.swift" "$WORK/SwiftUI.o" "$WORK/UIKit.o" "$WORK/Combine.o" "$WORK/czlib.o" -lz \
+            -o "$WORK/BruBootLagHostTest"; then
+        echo "COMPILE FAILED: BruBootLagHostTest.swift" >&2
+        FAIL=1
+    elif ! BRU_REPO="$(pwd)/.." "$WORK/BruBootLagHostTest"; then
+        echo "TEST FAILED: BruBootLagHostTest.swift" >&2
+        FAIL=1
+    fi
+fi
+
 if [ "$FAIL" -ne 0 ]; then
     echo "HOST TESTS: FAILURES" >&2
     exit 1

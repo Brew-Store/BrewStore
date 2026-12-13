@@ -509,9 +509,13 @@ if let sourcesDir, let repoRoot {
 
     // §7d. Launch check wiring: once per launch, popup with the
     // exact words, Go to Settings + Dismiss, never auto-download.
+    // v1.3.2 build 36: the check runs concurrently with the
+    // launch source refresh (async let) instead of after it, so
+    // either wiring form proves the check runs on launch.
     if let app = read("BrewStoreApp.swift") {
         check("§7d: app runs the self-update check on launch",
-              app.contains("await state.checkSelfUpdateOnLaunch()"))
+              (app.contains("await state.checkSelfUpdateOnLaunch()")
+                  || app.contains("async let updateCheck: Void = state.checkSelfUpdateOnLaunch()")))
     } else {
         check("BrewStoreApp.swift readable", false)
     }
@@ -589,26 +593,26 @@ if let sourcesDir, let repoRoot {
         check("Settings/SettingsView.swift readable", false)
     }
 
-    // §7f. Version bump in all three places (1.3.1 build 32).
+    // §7f. Version bump in all three places (1.3.2 build 36).
     if let toml = readRoot("ipeddle.toml") {
-        check("§7f: ipeddle.toml version 1.3.1", toml.contains("version = \"1.3.1\""))
-        check("§7f: ipeddle.toml build 32", toml.contains("build = \"32\""))
+        check("§7f: ipeddle.toml version 1.3.2", toml.contains("version = \"1.3.2\""))
+        check("§7f: ipeddle.toml build 36", toml.contains("build = \"36\""))
     } else {
         check("ipeddle.toml readable", false)
     }
     if let plist = readRoot("Info.plist") {
-        check("§7f: Info.plist CFBundleShortVersionString 1.3.1",
-              plist.contains("<string>1.3.1</string>"))
-        check("§7f: Info.plist CFBundleVersion 32",
-              plist.contains("<string>32</string>"))
+        check("§7f: Info.plist CFBundleShortVersionString 1.3.2",
+              plist.contains("<string>1.3.2</string>"))
+        check("§7f: Info.plist CFBundleVersion 36",
+              plist.contains("<string>36</string>"))
     } else {
         check("Info.plist readable", false)
     }
     if let models = read("BrewModels.swift") {
-        check("§7f: BrewModels version 1.3.1",
-              models.contains("static let version = \"1.3.1\""))
-        check("§7f: BrewModels build 32",
-              models.contains("static let build = \"32\""))
+        check("§7f: BrewModels version 1.3.2",
+              models.contains("static let version = \"1.3.2\""))
+        check("§7f: BrewModels build 36",
+              models.contains("static let build = \"36\""))
     } else {
         check("BrewModels.swift readable", false)
     }
@@ -677,7 +681,8 @@ if let sourcesDir, let repoRoot {
         check("§7g: the stale-source refresh on .active is preserved",
               app.contains("refreshStale()"))
         check("§7g: the launch update check is preserved",
-              app.contains("await state.checkSelfUpdateOnLaunch()"))
+              (app.contains("await state.checkSelfUpdateOnLaunch()")
+                  || app.contains("async let updateCheck: Void = state.checkSelfUpdateOnLaunch()")))
     } else {
         check("BrewStoreApp.swift readable", false)
     }

@@ -31,9 +31,11 @@
 //     load-time filter silently hiding a user-added source: exactly
 //     the "file has it, tab doesn't" symptom class.
 //   - 1e400 in a file: JSONSerialization rejects the WHOLE file
-//     ("data is not in the correct format") — not fixable in
-//     loadRecords without a custom JSON parser; the store now
-//     reports it as one drop with the reason instead of hiding it.
+//     ("data is not in the correct format") — v1.0.12 reported
+//     it as one drop with the reason instead of hiding it.
+//     v1.3.2 build 36's whole-array fast-path load decodes it
+//     tolerantly instead (source loads, size nil); see the
+//     1e400 section below.
 //
 // THE FIX (v1.0.12, under test here):
 //   - BruTolerantDecode.int64(fromDouble:): finite out-of-range
@@ -190,7 +192,7 @@ if !diskUsable {
        {"name":"Empty Icon","bundleID":"com.probe.emptyicon","version":"1.0","iconURL":""},
        {"name":"Relative DL","bundleID":"com.probe.reldl","version":"1.0","downloadURL":"/dl/x.ipa"},
        {"name":"Bool Version","bundleID":"com.probe.boolver","version":true},
-       {"name":"Number Name","bundleID":"com.probe.numname","version":"1.0","name":123},
+       {"bundleID":"com.probe.numname","version":"1.0","name":123},
        {"name":"Mixed Shots","bundleID":"com.probe.mixshots","version":"1.0","screenshots":["https://example.com/a.png",123,"https://example.com/b.png"]},
        {"name":"Number Shots","bundleID":"com.probe.numshots","version":"1.0","screenshots":[123]},
        {"name":"Min OS Number","bundleID":"com.probe.minos","version":"1.0","minimumOSVersion":17.0},
@@ -348,17 +350,20 @@ if !diskUsable {
           (try? Data(contentsOf: sourcesFile)) == garbageBytes)
     cleanTree()
 
-    // A number JSONSerialization cannot represent (1e400) rejects
-    // the WHOLE file at parse time — not fixable in loadRecords.
-    // The store reports it as one drop with the reason and keeps
-    // the file, instead of hiding it.
+    // A number JSONSerialization cannot represent (1e400) used
+    // to reject the WHOLE file at parse time (v1.0.12: reported
+    // as one drop, file kept). v1.3.2 build 36's whole-array
+    // fast-path load decodes it tolerantly instead: the source
+    // loads, the unrepresentable size coerces to nil, and load
+    // still never rewrites the file. Strictly more tolerant —
+    // a file BrewStore itself wrote can never contain 1e400.
     writeSources("[{\"id\":\"inf-1\",\"name\":\"Inf\",\"identifier\":\"test.inf\",\"urlString\":\"https://example.com/inf.json\",\"isEnabled\":true,\"apps\":[{\"name\":\"Inf\",\"bundleID\":\"com.inf\",\"version\":\"1.0\",\"size\":1e400}],\"tweaks\":[]}]")
     let infBytes = try! Data(contentsOf: sourcesFile)
     loaded = await loadSources()
-    check("unreadable: 1e400 file loads no sources", loaded.sources.isEmpty)
-    check("unreadable: 1e400 file counts as one drop", loaded.dropped == 1)
-    check("unreadable: 1e400 file names the reason", loaded.detail != nil)
-    check("unreadable: 1e400 file bytes unchanged after load",
+    check("tolerant: 1e400 file loads its source", loaded.sources.count == 1)
+    check("tolerant: 1e400 size coerces to nil",
+          loaded.sources.first?.apps.first?.size == nil)
+    check("tolerant: 1e400 file bytes unchanged after load",
           (try? Data(contentsOf: sourcesFile)) == infBytes)
     cleanTree()
 }

@@ -20,66 +20,72 @@ struct TodayView: View {
     @State private var downloadTasks: [String: Task<Void, Never>] = [:]
     @State private var downloadError: String?
 
-    /// Enabled sources only: BruSourceStore.allApps already
-    /// filters on isEnabled, and this reads it through `state`
-    /// with no cache or throttle in between. v1.1.0: disabling
-    /// a source drops its apps in the same tap because
-    /// BrewStoreState forwards the source store's
-    /// objectWillChange, re-rendering this view — before that,
-    /// the read was live but nothing re-rendered the view, so
-    /// the apps stayed until relaunch.
-    private var enabledApps: [BruApp] {
-        state.sources.allApps
-    }
-
-    private var categories: [String] {
-        var out: [String] = ["All"]
-        for app in enabledApps where !app.category.isEmpty && !out.contains(app.category) {
-            out.append(app.category)
-        }
-        return out
-    }
-
-    private var filteredApps: [BruApp] {
-        var apps = enabledApps
+    /// Enabled sources only: the store's cached catalogue
+    /// (v1.3.2 build 36) already filters on isEnabled, dedupes,
+    /// and precomputes search text + categories, rebuilding
+    /// once per sources change. Before this, `allApps` re-ran
+    /// the flatMap + dedupe on every access — this body reached
+    /// it ~4 times per render — and every refresh publish
+    /// during a 70-source launch refresh re-rendered Today
+    /// through all of it. The body now reads the catalogue
+    /// ONCE and passes the derived lists down.
+    private func filteredApps(from catalogue: BruCatalogue) -> [BruApp] {
+        var apps = catalogue.apps
         if selectedCategory != "All" {
             apps = apps.filter { $0.category == selectedCategory }
         }
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         if !query.isEmpty {
+            // Precomputed lowercase search text, parallel to
+            // catalogue.apps — no per-keystroke lowercasing of
+            // every app's name/developer/category. The category
+            // filter above may already have narrowed `apps`, so
+            // filter by index against the full catalogue.
             let lower = query.lowercased()
-            apps = apps.filter {
-                $0.name.lowercased().contains(lower)
-                    || $0.developerName.lowercased().contains(lower)
-                    || $0.category.lowercased().contains(lower)
+            let category = selectedCategory
+            apps = catalogue.apps.indices.compactMap { index in
+                let app = catalogue.apps[index]
+                if category != "All" && app.category != category { return nil }
+                return catalogue.searchText[index].contains(lower) ? app : nil
             }
         }
         return apps
     }
 
-    private var featuredApps: [BruApp] {
-        Array(filteredApps.prefix(3))
-    }
-
     var body: some View {
-        NavigationStack {
+        let catalogue = state.sources.catalogue
+        let filtered = filteredApps(from: catalogue)
+        return NavigationStack {
             Group {
-                if enabledApps.isEmpty {
+                if catalogue.apps.isEmpty {
                     emptyState
                 } else {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 20) {
                             if searchText.isEmpty && selectedCategory == "All" {
-                                featuredSection
+                                featuredSection(apps: Array(filtered.prefix(3)))
                             }
-                            categoryChips
-                            appList
+                            categoryChips(categories: catalogue.categories)
+                            appList(apps: filtered)
                         }
                         .padding(.vertical)
                     }
                 }
             }
             .navigationTitle("Today")
+            .toolbar {
+                // v1.3.2 build 36: the refresh spinning wheel —
+                // visible while sources refresh (launch,
+                // foreground, or manual), gone when done.
+                // Driven by the store's real refresh activity,
+                // never a timer. Non-blocking: the list stays
+                // fully interactive under it.
+                if state.sources.isRefreshing {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        ProgressView()
+                    }
+                }
+            }
             .searchable(text: $searchText, prompt: "Search apps")
             .sheet(item: $detailApp) { app in
                 BruAppDetailView(app: app)
@@ -118,12 +124,12 @@ struct TodayView: View {
 
     // MARK: - Featured
 
-    private var featuredSection: some View {
+    private func featuredSection(apps: [BruApp]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Featured")
                 .font(.title2).bold()
                 .padding(.horizontal)
-            ForEach(featuredApps) { app in
+            ForEach(apps) { app in
                 Button { detailApp = app } label: {
                     featuredCard(app)
                 }
@@ -160,7 +166,7 @@ struct TodayView: View {
 
     // MARK: - Categories
 
-    private var categoryChips: some View {
+    private func categoryChips(categories: [String]) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach(categories, id: \.self) { category in
@@ -182,15 +188,15 @@ struct TodayView: View {
 
     // MARK: - App list
 
-    private var appList: some View {
+    private func appList(apps: [BruApp]) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
-            if filteredApps.isEmpty {
+            if apps.isEmpty {
                 Text("No apps match that search.")
                     .font(.subheadline)
                     .foregroundColor(.secondary)
                     .padding(.horizontal)
             } else {
-                ForEach(filteredApps) { app in
+                ForEach(apps) { app in
                     appRow(app)
                     Divider().padding(.leading, 92)
                 }

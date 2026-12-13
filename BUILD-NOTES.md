@@ -1,5 +1,149 @@
 # BruStore v1.0.2 — build notes (coordinator, 2026-12-05/06)
 
+## v1.3.2 build 36 — boot-lag fix + refresh spinning wheel (2026-12-12)
+
+- **Which 1.3.2 this is.** Devon bumped the version to 1.3.2 for
+  this build. This 1.3.2 is the published 1.3.1 line (build 31)
+  + the App Store-style icon (build 32, committed locally first
+  as `5971cfb`) + this boot-lag fix and refresh spinner. It is
+  NOT the abandoned file-management 1.3.2 (builds 29–35) in the
+  dirty `~/workspace/brustore/` tree, which stays untouched and
+  unpublished; build 36 was chosen to avoid any build/filename
+  collision with those delivered IPAs. Version 1.3.2 build 36 in
+  all three places (`ipedde.toml`, `Info.plist`,
+  `BrewModels.swift`); the toolbar test §3, self-update test §7f
+  and orientation test pins updated 1.3.1/32 -> 1.3.2/36.
+- **What Devon asked for.** "fix the lag when booting it up"
+  (70+ sources) and "a spinning wheel when refreshing sources
+  that disappears when it's done refreshing sources."
+- **Causes found in BrewStore's own code** (host benchmark,
+  synthetic 70 sources x 200 apps, sources.json ~11 MB; Linux
+  host numbers — device will differ, orders of magnitude are
+  the point):
+  1. Boot load decoded sources.json record-by-record
+     (JSONSerialization whole file + per-record re-encode +
+     decode) synchronously before the first frame: ~9.4 s.
+     Whole-array decode of the same file: ~1.3 s.
+  2. `refreshAll` fetched all 70+ sources unbounded in
+     parallel, and EVERY completion re-encoded + atomically
+     wrote the whole ~11 MB sources.json on the main thread
+     (~815 ms per save, ~49 s across the batch), plus a
+     `lastSaveAt` publish each time.
+  3. `allApps` re-ran flatMap + dedupe (~84 ms) on every
+     access; Today's body reached it ~4x per render (~214 ms),
+     categories were an O(apps x categories) scan per render,
+     search lowercased three fields per app per keystroke
+     (~92 ms), AppsView recomputed update detection 3x per
+     render — and every refresh publish (~140 invalidations)
+     re-rendered through all of it via the forwarded
+     objectWillChange.
+  4. Date parsing allocated + mutated an ISO8601DateFormatter
+     and a DateFormatter per app with a string date, in both
+     the tolerant decoder and the source parser.
+  5. The launch self-update check waited behind the entire
+     source refresh before it could show the popup.
+- **Fixes.**
+  - Load: whole-array fast path in `BruStorePersistence.
+    loadRecords`; anything it rejects (non-object record,
+    wrapper dict, corrupt JSON) falls through to the v1.0.12
+    record-by-record path unchanged — damaged rows, drop
+    reporting, unreadable handling identical. Two pathological
+    hand-edited-file divergences, both strictly more tolerant
+    and impossible in a file BrewStore itself wrote: a `1e400`
+    number now loads with that field nil instead of the whole
+    file being reported unreadable (V112 test updated), and
+    duplicate JSON keys resolve first-wins (direct decode)
+    instead of last-wins (the old JSONSerialization round-trip;
+    V112 fixture de-duplicated). One cosmetic difference:
+    fast-path nested/field drop details carry no `record[N]`
+    prefix (dropped records still do; they only come from the
+    fallback).
+  - Refresh: bounded concurrency (6 in flight, was unbounded);
+    each source still publishes the moment its fetch lands;
+    write-back saves defer to ONE save at the end of the batch
+    (`saveAfterRefresh`); explicit user actions (toggle,
+    remove, add) still save immediately, batch or not.
+  - Save: per-source encode cache (value-validated) — a save
+    re-encodes only changed sources; the joined result is the
+    same JSON array the old whole-array encode produced
+    (host-asserted as parsed JSON — corelibs JSONEncoder key
+    order is nondeterministic, so byte identity was never a
+    property of the old file either).
+    `lastSaveError` publishes only on change.
+  - Catalogue cache: `BruCatalogue` (deduped apps + precomputed
+    lowercase search text + categories) built once per sources
+    change; `allApps`/`allTweaks` read the cache. Today reads
+    the catalogue once per render and passes lists down;
+    search is a `contains` over precomputed text (field
+    boundaries preserved with a `\u{1}` separator, so results
+    are exactly the old three-field OR). AppsView computes
+    update detection once per render pass.
+  - Date formatters: one immutable cached instance per format
+    in both `BruTolerantDecode.parseDateString` and
+    `BruSourceParser.parseDate`.
+  - Launch: self-update check runs concurrently with the
+    source refresh instead of after it. Same check, same
+    popup wording, same silence on failure.
+  - Behaviour otherwise unchanged: same features, same UI,
+    same data; tolerant/non-destructive persistence rules
+    stand; sources still refresh on launch/foreground/manual
+    exactly as before.
+- **Spinning wheel.** `BruRefreshActivity` (pure state machine:
+  batch depth + in-flight source ids) drives
+  `BruSourceStore.isRefreshing`, published only on the
+  false<->true flip. Visible while any refresh runs — launch,
+  foreground, pull-to-refresh, per-row refresh — including the
+  gaps between concurrency waves and overlapping batches;
+  hides when everything finishes, error paths included (every
+  finish is in a `defer`). Placement: Sources toolbar leading
+  (wheel + "Refreshing…") and Today toolbar trailing (wheel).
+  Non-blocking; per-row spinners unchanged.
+- **Host tests.** New `BruBootLagHostTest` (activity state
+  machine incl. overlapping/all-failed/stray finishes,
+  catalogue build, fast-path load + damaged fallback,
+  catalogue-cache invalidation, save-encode cache JSON
+  equivalence, loopback refresh: wheel visible during/hidden
+  after incl. a failing source, concurrency peak <= 6 and
+  >= 2, batched save landed, no-enabled-sources shows no
+  wheel, single-row refresh drives the wheel, view wiring
+  source proof). Full suite: 2410 passed, 0 failed across all 42 test files
+  (single uninterrupted run, `HOST TESTS: ALL PASSED`; no
+  SKIP lines — every disk section ran). This run also
+  covers the build-32 icon change (build 32 skipped the suite).
+- **Deliverable.** `~/workspace/your_files/BrewStore-v1.3.2-build36.ipa`,
+  8,038,928 bytes, MD5 `261efcb3cef8663d04e126c45ed93666`,
+  Info.plist read back 1.3.2/36, bundle
+  `com.speakthepeak.brewstore`, min iOS 17.0, unsigned,
+  `unzip -t` + testzip clean, ipedle inspect OK (same
+  pre-existing StikJIT/flat-namespace/CoreFoundation warnings),
+  App Store-style icon embedded (byte-identical to `Icon.png`),
+  contents byte-identical to the ipedle build output
+  (repackaged Info-ZIP `zip -r -X -9` style, 26 entries).
+  Binary strings: `BruRefreshActivity` x18, `BruCatalogue` x24,
+  `isRefreshing` x6. Committed locally; NOT pushed, NOT
+  published — Devon decides.
+
+### Honest gaps (v1.3.2 build 36 — host-proven only, NOT verified on a real iPhone)
+
+- Actual boot-time improvement only Devon can feel on device
+  with his 70+ sources; host benchmark numbers are Linux-host
+  magnitudes, not device timings. On-device steps: (1) cold
+  launch — Today should be scrollable immediately, wheel
+  spinning top-right until refresh lands, then gone;
+  (2) Sources tab during refresh — wheel + "Refreshing…" top
+  left, toggles/Add Source still usable, wheel disappears
+  when done; (3) pull-to-refresh — wheel shows and hides;
+  (4) per-row refresh — wheel shows for that one source;
+  (5) search Today — results same as before, typing smooth;
+  (6) toggle a source off/on — apps drop/return in the same
+  tap, and the toggle survives a relaunch.
+- A refresh batch killed mid-flight (app swiped away) loses
+  that batch's refreshed data — the next launch refreshes
+  again. Toggles/removes/adds during a batch still save
+  immediately.
+- SwiftUI spinner placement is source proof + logic tests;
+  Devon to confirm it reads clearly on device.
+
 ## v1.3.1 build 31 — update apps (2026-12-08)
 
 - Version 1.3.1 build 31 in all three places (`ipedle.toml` —
