@@ -1,7 +1,11 @@
 // BruBootLagHostTest.swift
 //
 // BrewStore v1.3.2 build 36 host test — boot-lag fix + refresh
-// spinning wheel.
+// spinning wheel. Build 37 moved the wheel from the Sources/
+// Today toolbars to badge-style on the Sources tab bar icon
+// (Devon's placement clarification, 2026-12-13); §4's source
+// proof and §5's geometry checks cover the new placement, the
+// state machine driving it is unchanged.
 //
 // THE PROBLEM (Devon, 2026-12-12: "fix the lag when booting it
 // up", 70+ sources): measured on the Linux host with a synthetic
@@ -20,8 +24,8 @@
 // per-source save-encode cache, cached catalogue (apps +
 // search text + categories), single-pass Today/Apps renders,
 // cached date formatters — and the refresh spinning wheel
-// (BruRefreshActivity -> BruSourceStore.isRefreshing -> toolbar
-// ProgressView in Sources + Today).
+// (BruRefreshActivity -> BruSourceStore.isRefreshing -> badge-
+// style overlay on the Sources tab icon, build 37).
 //
 // Compiles the REAL BrewStores.swift (Combine stub +
 // BruStoresStubs.swift, as in BruStoresHostTest.swift) plus the
@@ -391,13 +395,29 @@ do {
     }
     let sourcesView = read("Sources/BrewStore/Views/SourcesView.swift")
     let todayView = read("Sources/BrewStore/Views/TodayView.swift")
+    let contentView = read("Sources/BrewStore/ContentView.swift")
+    let spinner = read("Sources/BrewStore/Shared/BruTabRefreshSpinner.swift")
     let stores = read("Sources/BrewStore/Sources/BrewStores.swift")
-    check("proof: Sources toolbar wheel wired to isRefreshing",
-          sourcesView.contains("state.sources.isRefreshing")
-              && sourcesView.contains("ProgressView()"))
-    check("proof: Today toolbar wheel wired to isRefreshing",
-          todayView.contains("state.sources.isRefreshing")
-              && todayView.contains("ProgressView()"))
+    // Build 37: the one wheel lives on the Sources tab icon,
+    // wired in ContentView to the store's refresh state.
+    check("proof: tab-icon wheel wired to isRefreshing in ContentView",
+          contentView.contains("BruTabRefreshSpinnerHost")
+              && contentView.contains("state.sources.isRefreshing"))
+    // Build 36's toolbar wheels are gone (per-row spinners in
+    // the Sources list are separate and stay).
+    check("proof: Sources toolbar wheel removed",
+          !sourcesView.contains("state.sources.isRefreshing")
+              && !sourcesView.contains("Refreshing…"))
+    check("proof: Today toolbar wheel removed",
+          !todayView.contains("state.sources.isRefreshing"))
+    check("proof: overlay is a non-interactive activity indicator",
+          spinner.contains("UIActivityIndicatorView")
+              && spinner.contains("isUserInteractionEnabled = false")
+              && spinner.contains("startAnimating()")
+              && spinner.contains("stopAnimating()"))
+    check("proof: overlay targets the Sources tab (index 3 of 5)",
+          spinner.contains("sourcesTabIndex = 3")
+              && spinner.contains("expectedTabCount = 5"))
     check("proof: Today reads the cached catalogue once",
           todayView.contains("state.sources.catalogue")
               && !todayView.contains("state.sources.allApps"))
@@ -408,6 +428,98 @@ do {
           stores.contains("maxConcurrentRefreshes = 6"))
     check("proof: fast-path load present",
           stores.contains("JSONDecoder().decode([T].self, from: bytes)"))
+}
+
+// MARK: - §5. Tab-icon wheel geometry (build 37, pure logic)
+//
+// The overlay's placement math, from BruTabRefreshSpinner.swift
+// (compiled in below via run-host-tests.sh). The UIKit half
+// cannot run on Linux; this pins the frame computation and the
+// tab-selection sanity checks it relies on.
+
+do {
+    typealias Geo = BruTabSpinnerGeometry
+
+    // Badge position: centre just inside the icon's top-right
+    // corner, 16 pt across.
+    let icon = CGRect(x: 100, y: 6, width: 25, height: 25)
+    let frame = Geo.spinnerFrame(iconFrame: icon)
+    checkEqual("geometry: wheel is 16pt", frame.width, 16)
+    checkEqual("geometry: wheel is square", frame.height, frame.width)
+    checkEqual("geometry: centre inside icon right edge",
+               frame.midX, icon.maxX - Geo.cornerInset)
+    checkEqual("geometry: centre inside icon top edge",
+               frame.midY, icon.minY + Geo.cornerInset)
+    checkEqual("geometry: exact frame",
+               frame, CGRect(x: 115, y: 0, width: 16, height: 16))
+
+    // Fallback icon frame: 25 pt, centred in the button, near
+    // its top.
+    let button = CGRect(x: 240, y: 0, width: 80, height: 49)
+    let fallback = Geo.fallbackIconFrame(buttonFrame: button)
+    checkEqual("geometry: fallback icon centred in button",
+               fallback.midX, button.midX)
+    checkEqual("geometry: fallback icon frame",
+               fallback, CGRect(x: 267.5, y: 5, width: 25, height: 25))
+    // And the wheel from the fallback still lands on its corner.
+    checkEqual("geometry: wheel on fallback corner",
+               Geo.spinnerFrame(iconFrame: fallback).midX,
+               fallback.maxX - Geo.cornerInset)
+
+    // Tab selection: five buttons -> Sources is index 3 in
+    // left-to-right order, whatever order they arrive in.
+    let bounds = CGRect(x: 0, y: 0, width: 400, height: 49)
+    let five = (0..<5).map {
+        CGRect(x: CGFloat($0) * 80, y: 0, width: 80, height: 49)
+    }
+    checkEqual("geometry: five tabs -> Sources index 3",
+               Geo.sourcesButtonIndex(buttonFrames: five,
+                                      tabBarBounds: bounds), 3)
+    checkEqual("geometry: shuffled buttons -> still index 3",
+               Geo.sourcesButtonIndex(
+                   buttonFrames: [five[3], five[0], five[4], five[1], five[2]],
+                   tabBarBounds: bounds), 3)
+    // iPad-width bar, same answer.
+    let wideBounds = CGRect(x: 0, y: 0, width: 820, height: 50)
+    let wide = (0..<5).map {
+        CGRect(x: 110 + CGFloat($0) * 120, y: 0, width: 120, height: 50)
+    }
+    checkEqual("geometry: wide bar -> Sources index 3",
+               Geo.sourcesButtonIndex(buttonFrames: wide,
+                                      tabBarBounds: wideBounds), 3)
+
+    // Anything that does not look like the five-tab bar: no
+    // wheel rather than the wrong tab badged.
+    check("geometry: four tabs -> nil",
+          Geo.sourcesButtonIndex(buttonFrames: Array(five.prefix(4)),
+                                 tabBarBounds: bounds) == nil)
+    check("geometry: six tabs -> nil",
+          Geo.sourcesButtonIndex(
+              buttonFrames: five + [CGRect(x: 400, y: 0, width: 80, height: 49)],
+              tabBarBounds: CGRect(x: 0, y: 0, width: 480, height: 49)) == nil)
+    check("geometry: no buttons -> nil",
+          Geo.sourcesButtonIndex(buttonFrames: [],
+                                 tabBarBounds: bounds) == nil)
+    var zeroWidth = five
+    zeroWidth[3] = CGRect(x: 240, y: 0, width: 0, height: 49)
+    check("geometry: zero-width button -> nil",
+          Geo.sourcesButtonIndex(buttonFrames: zeroWidth,
+                                 tabBarBounds: bounds) == nil)
+    var zeroHeight = five
+    zeroHeight[3] = CGRect(x: 240, y: 0, width: 80, height: 0)
+    check("geometry: zero-height button -> nil",
+          Geo.sourcesButtonIndex(buttonFrames: zeroHeight,
+                                 tabBarBounds: bounds) == nil)
+    var stacked = five
+    stacked[3] = CGRect(x: 160, y: 0, width: 80, height: 49)
+    check("geometry: stacked buttons -> nil",
+          Geo.sourcesButtonIndex(buttonFrames: stacked,
+                                 tabBarBounds: bounds) == nil)
+    var outside = five
+    outside[4] = CGRect(x: 400, y: 0, width: 80, height: 49)
+    check("geometry: button outside tab bar -> nil",
+          Geo.sourcesButtonIndex(buttonFrames: outside,
+                                 tabBarBounds: bounds) == nil)
 }
 
 print("BruBootLagHostTest: \(passed) passed, \(failed) failed")

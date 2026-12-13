@@ -972,8 +972,9 @@ if [ "$FAIL" -eq 0 ]; then
     fi
 fi
 
-# Boot-lag + refresh-wheel test (v1.3.2 build 36): the REAL
-# BruSourceStore — BruRefreshActivity state machine, cached
+# Boot-lag + refresh-wheel test (v1.3.2 build 36; build 37
+# moved the wheel to the Sources tab icon — §5 geometry +
+# §4 placement proof): the REAL BruSourceStore — BruRefreshActivity state machine, cached
 # catalogue, fast-path load + damaged fallback, per-source
 # save-encode cache, batched refresh save, bounded refresh
 # concurrency, isRefreshing wheel against loopback sources.
@@ -995,6 +996,7 @@ if [ "$FAIL" -eq 0 ]; then
             "$ROOT/Sources/BruAppUpdates.swift" \
             "$ROOT/Sources/BrewSelfUpdate.swift" \
             "$ROOT/Shared/BrewScopedFile.swift" \
+            "$ROOT/Shared/BruTabRefreshSpinner.swift" \
             BruStoresStubs.swift LoopbackTestServer.swift \
             "$WORK/main.swift" "$WORK/SwiftUI.o" "$WORK/UIKit.o" "$WORK/Combine.o" "$WORK/czlib.o" -lz \
             -o "$WORK/BruBootLagHostTest"; then

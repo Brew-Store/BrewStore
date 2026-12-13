@@ -449,10 +449,12 @@ final class BruSourceStore: ObservableObject {
 
     /// v1.3.2 build 36: true while any source refresh is running
     /// (a refreshAll/refreshStale batch or a single-row refresh).
-    /// Drives the spinning wheel in the Sources and Today
-    /// toolbars. Published only on the false<->true flip, so a
-    /// 70-source refresh invalidates the UI twice for the wheel,
-    /// not once per source. See BruRefreshActivity.
+    /// Drives the spinning wheel badge-style on the Sources tab
+    /// bar icon (build 37 placement; build 36 put it in the
+    /// Sources/Today toolbars). Published only on the
+    /// false<->true flip, so a 70-source refresh invalidates the
+    /// UI twice for the wheel, not once per source. See
+    /// BruRefreshActivity and BruTabRefreshSpinner.swift.
     @Published private(set) var isRefreshing = false
     private var refreshActivity = BruRefreshActivity()
 

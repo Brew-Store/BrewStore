@@ -1,5 +1,96 @@
 # BruStore v1.0.2 — build notes (coordinator, 2026-12-05/06)
 
+## v1.3.2 build 37 — refresh wheel on the Sources tab icon (2026-12-13)
+
+- **What Devon clarified.** Build 36 put the refresh spinning
+  wheel in the Sources and Today toolbars. Devon (2026-12-13):
+  "i meant the spinning wheel would be on the top right of the
+  sources tab's icon" — badge-style, overlaying the top-right
+  corner of the Sources icon in the tab bar, visible from any
+  tab while sources refresh, gone when finished. Build 37
+  moves the one wheel there and removes both toolbar wheels.
+  Per-row spinners in the Sources list and the source-detail
+  "Refreshing…" row (pre-existing) are unchanged.
+- **Implementation** (`Shared/BruTabRefreshSpinner.swift`, new).
+  SwiftUI's TabView has no tab-icon overlay, so the wheel is a
+  `UIActivityIndicatorView` added over the `UITabBar`:
+  - Driven by the unchanged build-36 state
+    (`BruRefreshActivity` -> `BruSourceStore.isRefreshing`),
+    wired in `ContentView` as a TabView background host.
+  - Tab bar found by breadth-first search from the host view's
+    own hierarchy (cached + re-resolved on every relayout, so
+    a rebuilt tab bar is picked up); tab buttons are the bar's
+    `UIControl` subviews sorted left-to-right, Sources picked
+    by pure-logic sanity checks (exactly 5, real sizes, left
+    edges strictly increasing, overlapping the bar) — if the
+    layout does not look like the five-tab bar the wheel stays
+    hidden rather than badging the wrong tab.
+  - Positioned from the Sources button's icon image view frame
+    (fallback: synthesized icon frame if the private hierarchy
+    surprises): 16 pt wheel, centre 2 pt inside the icon's
+    top-right corner, `.medium` indicator scaled 0.8,
+    BrewStore orange (#FF6A00) — readable on the tab bar
+    material in light and dark.
+  - `isUserInteractionEnabled = false` (taps pass through),
+    exactly one overlay (tagged; stale wheels from a previous
+    controller are cleared), hidden via `stopAnimating` +
+    `hidesWhenStopped` when refresh ends, error paths
+    included (same state machine as build 36).
+  - Reposition triggers: representable update (state flip),
+    host `layoutSubviews`/`didMoveToWindow` (rotation, iPad
+    resize), KVO on the tab bar's bounds; bounded retries
+    (12 x 0.15 s) if the tab bar is not in the hierarchy yet
+    at early launch. Never crashes on a surprise hierarchy.
+  - Geometry/tab-selection logic is pure Foundation and
+    host-tested; the UIKit half is `#if os(iOS)`. One host
+    catch: `CGRect.intersects` counts edge-touching as
+    intersecting in swift-corelibs-foundation but not on Apple
+    platforms, so the overlap check is spelled out strictly —
+    same meaning in the suite and on device.
+- **Version.** 1.3.2 build 37 in all three places
+  (`ipedde.toml`, `Info.plist`, `BrewModels.swift`); toolbar
+  test §3, self-update test §7f and orientation test pins
+  updated 36 -> 37.
+- **Host tests.** `BruBootLagHostTest` 60 -> 81 checks: §4
+  source proof now pins the tab-icon wiring in ContentView,
+  the toolbar wheels' removal, and the overlay's
+  non-interactive indicator; new §5 pins the geometry (badge
+  frame math, fallback icon frame, tab selection incl.
+  shuffled/wide bars and wrong-count/zero-size/stacked/
+  outside rejections). Full suite: 2431 passed, 0 failed
+  across all 42 test files (`HOST TESTS: ALL PASSED`, no SKIP
+  lines). First full run caught the `intersects` divergence
+  above (1 failure); fixed, IPA rebuilt, suite re-run clean.
+- **Deliverable.**
+  `~/workspace/your_files/BrewStore-v1.3.2-build37.ipa`,
+  8,049,183 bytes, MD5 `532ece7672275c8d780f29979ca0b5cd`,
+  Info.plist read back 1.3.2/37, bundle
+  `com.speakthepeak.brewstore`, min iOS 17.0, unsigned,
+  `unzip -t` + testzip clean, ipedle inspect OK (same
+  pre-existing StikJIT/flat-namespace/CoreFoundation
+  warnings), App Store-style icon embedded (byte-identical to
+  `Icon.png`), contents byte-identical to the ipedle build
+  output (repackaged Info-ZIP `zip -r -X -9` style, 26
+  entries). Binary strings: `BruTabRefreshSpinner` x94,
+  `BruTabSpinnerHostView` x24, `BruTabSpinnerGeometry` x5.
+  Committed locally; NOT pushed, NOT published — Devon
+  decides.
+
+### Honest gaps (v1.3.2 build 37 — host-proven only, NOT verified on a real iPhone)
+
+- Exact corner placement, size and colour need Devon's eyes
+  on device: wheel on the Sources icon's top-right while
+  refreshing (launch, pull-to-refresh, per-row), visible from
+  other tabs, gone when done, taps on Sources still land,
+  and after rotating on iPad. The tab bar's private subview
+  layout cannot be exercised on the Linux host; if UIKit's
+  hierarchy differs from the assumptions here, the wheel
+  hides rather than misplacing — Devon would see no wheel at
+  all, which is the report to send back.
+- Everything else from build 36 stands (boot-lag on-device
+  feel, refresh batch killed mid-flight loses that batch's
+  data until next launch).
+
 ## v1.3.2 build 36 — boot-lag fix + refresh spinning wheel (2026-12-12)
 
 - **Which 1.3.2 this is.** Devon bumped the version to 1.3.2 for

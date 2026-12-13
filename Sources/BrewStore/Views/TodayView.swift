@@ -73,19 +73,6 @@ struct TodayView: View {
                 }
             }
             .navigationTitle("Today")
-            .toolbar {
-                // v1.3.2 build 36: the refresh spinning wheel —
-                // visible while sources refresh (launch,
-                // foreground, or manual), gone when done.
-                // Driven by the store's real refresh activity,
-                // never a timer. Non-blocking: the list stays
-                // fully interactive under it.
-                if state.sources.isRefreshing {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        ProgressView()
-                    }
-                }
-            }
             .searchable(text: $searchText, prompt: "Search apps")
             .sheet(item: $detailApp) { app in
                 BruAppDetailView(app: app)

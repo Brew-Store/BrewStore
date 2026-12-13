@@ -93,24 +93,6 @@ struct SourcesView: View {
             .listStyle(.insetGrouped)
             .navigationTitle("Sources")
             .toolbar {
-                // v1.3.2 build 36: the refresh spinning wheel —
-                // visible while sources refresh (launch,
-                // foreground, pull-to-refresh, or a per-row
-                // refresh), gone when refreshing is done. Driven
-                // by the store's real refresh activity
-                // (BruRefreshActivity), never a timer, and
-                // non-blocking: rows, toggles, and Add Source all
-                // stay usable while it spins.
-                if state.sources.isRefreshing {
-                    ToolbarItem(placement: .topBarLeading) {
-                        HStack(spacing: 8) {
-                            ProgressView()
-                            Text("Refreshing…")
-                                .font(.subheadline)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                }
                 ToolbarItem(placement: .primaryAction) {
                     Button { showingAdd = true } label: {
                         // v1.1.4: Label with .titleAndIcon forced.

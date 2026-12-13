@@ -50,6 +50,17 @@ struct ContentView: View {
                 .tag(4)
         }
         .tint(BrewStore.orange)
+        // v1.3.2 build 37: the refresh spinning wheel sits
+        // badge-style on the Sources tab icon's top-right
+        // corner (Devon's placement), visible from every tab
+        // while sources refresh and gone when they finish.
+        // Driven by the same refresh state as build 36's
+        // toolbar wheels, which this replaces. The host view
+        // renders nothing itself; it overlays the wheel on the
+        // UITabBar (see BruTabRefreshSpinner.swift).
+        .background(
+            BruTabRefreshSpinnerHost(
+                isRefreshing: state.sources.isRefreshing))
         // v1.3.1: the payment sheet asked to jump to Settings →
         // Patreon (Patreon login is mandatory for Patreon apps).
         // Same jump pattern as the "Update Found" popup above.
